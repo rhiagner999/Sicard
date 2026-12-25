@@ -17,6 +17,8 @@ pub struct Config {
     pub livekit_api_key: Option<String>,
     /// LiveKit API secret / JWT signing secret (`LIVEKIT_API_SECRET`).
     pub livekit_api_secret: Option<String>,
+    /// Directory where uploaded files are stored (`UPLOAD_DIR`).
+    pub upload_dir: String,
 }
 
 impl Config {
@@ -35,6 +37,10 @@ impl Config {
             livekit_url: env_opt("LIVEKIT_URL"),
             livekit_api_key: env_opt("LIVEKIT_API_KEY"),
             livekit_api_secret: env_opt("LIVEKIT_API_SECRET"),
+            upload_dir: env::var("UPLOAD_DIR")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| "./data/uploads".to_owned()),
         }
     }
 }

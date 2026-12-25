@@ -19,3 +19,6 @@ apps/desktop/src-tauri/gen/
 .DS_Store
 .vscode/
 .idea/
+
+# Local data (uploads)
+/data/

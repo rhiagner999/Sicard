@@ -1,16 +1,18 @@
 //! HTTP router and middleware wiring.
 
+pub mod attachments;
 pub mod auth_routes;
 pub mod channels;
 pub mod gateway;
 pub mod guilds;
 pub mod messages;
+pub mod roles;
 pub mod voice;
 
 use axum::{
     extract::State,
     response::IntoResponse,
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use serde_json::json;
@@ -38,12 +40,28 @@ pub fn router(state: AppState) -> Router {
             get(guilds::list_guilds).post(guilds::create_guild),
         )
         .route(
+            "/api/v1/guilds/{guild_id}/roles",
+            get(roles::list_roles).post(roles::create_role),
+        )
+        .route(
+            "/api/v1/guilds/{guild_id}/members/{user_id}/roles/{role_id}",
+            put(roles::assign_role),
+        )
+        .route(
             "/api/v1/guilds/{guild_id}/channels",
             get(channels::list_channels).post(channels::create_channel),
         )
         .route(
             "/api/v1/channels/{channel_id}/messages",
             get(messages::list_messages).post(messages::post_message),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/attachments",
+            post(attachments::upload_attachment),
+        )
+        .route(
+            "/api/v1/attachments/{id}",
+            get(attachments::get_attachment),
         )
         .route(
             "/api/v1/channels/{channel_id}/voice/token",

@@ -3,6 +3,10 @@
 //! All wire types use snake_case JSON field names so the API and clients agree
 //! on a single representation.
 
+pub mod permissions;
+
+pub use permissions::{Permissions, Role};
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -62,6 +66,26 @@ pub struct Channel {
     pub created_at: DateTime<Utc>,
 }
 
+/// A file attached to a message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Attachment {
+    /// Stable attachment identifier.
+    pub id: Uuid,
+    /// Channel the attachment belongs to.
+    pub channel_id: Uuid,
+    /// User who uploaded the attachment.
+    pub uploader_id: Uuid,
+    /// Original filename as provided by the client.
+    pub filename: String,
+    /// MIME content type.
+    pub content_type: String,
+    /// Size in bytes.
+    pub byte_size: i64,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
 /// A single chat message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -78,6 +102,9 @@ pub struct Message {
     pub content: String,
     /// Creation timestamp.
     pub created_at: DateTime<Utc>,
+    /// Attachments associated with this message.
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
 }
 
 /// Request body for `POST /api/v1/auth/register`.
@@ -126,6 +153,23 @@ pub struct CreateChannelRequest {
 pub struct PostMessageRequest {
     /// Message body.
     pub content: String,
+    /// Attachment IDs to associate with the message.
+    #[serde(default)]
+    pub attachment_ids: Vec<Uuid>,
+}
+
+/// Request body for `POST /api/v1/guilds/{guild_id}/roles`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct CreateRoleRequest {
+    /// Role name.
+    pub name: String,
+    /// Packed RGB color.
+    #[serde(default)]
+    pub color: u32,
+    /// Permission bitset.
+    #[serde(default)]
+    pub permissions: u64,
 }
 
 /// Successful authentication response containing a bearer token.

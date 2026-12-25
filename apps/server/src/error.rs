@@ -16,10 +16,16 @@ pub enum ApiError {
     BadRequest(String),
     /// Missing or invalid bearer token.
     Unauthorized,
+    /// Authenticated but not allowed to perform the action.
+    Forbidden(String),
     /// Requested resource does not exist.
     NotFound,
     /// Resource conflicts with existing state (e.g. duplicate username).
     Conflict(String),
+    /// Upload or payload exceeds the configured limit.
+    PayloadTooLarge(String),
+    /// Content type is not accepted.
+    UnsupportedMediaType(String),
     /// Optional feature is not configured (LiveKit voice).
     NotImplemented(String),
     /// Unexpected internal failure; logged and hidden from the client.
@@ -41,10 +47,17 @@ impl From<ValidationError> for ApiError {
 /// Translates a repository error into an HTTP error, preserving known domain conflicts.
 pub fn api_error_from_repo(err: anyhow::Error) -> ApiError {
     match err.downcast_ref::<RepoError>() {
-        Some(RepoError::UsernameTaken) => ApiError::Conflict(err.to_string()),
+        Some(RepoError::UsernameTaken) | Some(RepoError::RoleAlreadyAssigned) => {
+            ApiError::Conflict(err.to_string())
+        }
         Some(RepoError::GuildNotFound)
         | Some(RepoError::ChannelNotFound)
-        | Some(RepoError::UserNotFound) => ApiError::NotFound,
+        | Some(RepoError::UserNotFound)
+        | Some(RepoError::RoleNotFound)
+        | Some(RepoError::AttachmentNotFound) => ApiError::NotFound,
+        Some(RepoError::NotAMember) => {
+            ApiError::Forbidden("you are not a member of this guild".to_owned())
+        }
         None => ApiError::Internal(err),
     }
 }
@@ -58,12 +71,21 @@ impl IntoResponse for ApiError {
                 "unauthorized",
                 "authentication required".to_owned(),
             ),
+            Self::Forbidden(message) => (StatusCode::FORBIDDEN, "forbidden", message),
             Self::NotFound => (
                 StatusCode::NOT_FOUND,
                 "not_found",
                 "resource not found".to_owned(),
             ),
             Self::Conflict(message) => (StatusCode::CONFLICT, "conflict", message),
+            Self::PayloadTooLarge(message) => {
+                (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", message)
+            }
+            Self::UnsupportedMediaType(message) => (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_media_type",
+                message,
+            ),
             Self::NotImplemented(message) => {
                 (StatusCode::NOT_IMPLEMENTED, "voice_not_configured", message)
             }

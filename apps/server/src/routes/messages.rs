@@ -7,7 +7,7 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use sicard_core::{validate_message_content, Message, PostMessageRequest};
+use sicard_core::{validate_message_content, Message, Permissions, PostMessageRequest};
 use uuid::Uuid;
 
 use crate::{
@@ -25,12 +25,43 @@ pub struct ListMessagesQuery {
     pub before: Option<String>,
 }
 
-/// Lists messages in a channel, newest first.
+async fn require_channel_perm(
+    state: &AppState,
+    channel_id: Uuid,
+    user_id: Uuid,
+    perm: Permissions,
+) -> Result<(), ApiError> {
+    let channel = state
+        .repo
+        .get_channel(channel_id)
+        .await
+        .map_err(api_error_from_repo)?
+        .ok_or(ApiError::NotFound)?;
+    let is_member = state
+        .repo
+        .is_member(channel.guild_id, user_id)
+        .await
+        .map_err(api_error_from_repo)?;
+    if !is_member {
+        return Err(ApiError::Forbidden("you are not a member of this guild".to_owned()));
+    }
+    let perms = state
+        .repo
+        .member_permissions(channel.guild_id, user_id)
+        .await
+        .map_err(api_error_from_repo)?;
+    if !perms.contains(perm) {
+        return Err(ApiError::Forbidden("missing required permission".to_owned()));
+    }
+    Ok(())
+}
+
+/// Lists messages in a channel, newest first (requires VIEW_CHANNEL).
 pub async fn list_messages(
     State(state): State<AppState>,
     Path(channel_id): Path<Uuid>,
     Query(query): Query<ListMessagesQuery>,
-    _current: CurrentUser,
+    CurrentUser(user_id): CurrentUser,
 ) -> Result<Json<Vec<Message>>, ApiError> {
     let before = match query.before {
         Some(raw) => Some(
@@ -42,15 +73,7 @@ pub async fn list_messages(
     };
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
 
-    if state
-        .repo
-        .get_channel(channel_id)
-        .await
-        .map_err(api_error_from_repo)?
-        .is_none()
-    {
-        return Err(ApiError::NotFound);
-    }
+    require_channel_perm(&state, channel_id, user_id, Permissions::VIEW_CHANNEL).await?;
 
     let messages = state
         .repo
@@ -60,7 +83,7 @@ pub async fn list_messages(
     Ok(Json(messages))
 }
 
-/// Posts a message to a channel and broadcasts it to gateway clients.
+/// Posts a message to a channel and broadcasts it to gateway clients (requires SEND_MESSAGES).
 pub async fn post_message(
     State(state): State<AppState>,
     Path(channel_id): Path<Uuid>,
@@ -69,19 +92,16 @@ pub async fn post_message(
 ) -> Result<(StatusCode, Json<Message>), ApiError> {
     let content = validate_message_content(&req.content)?;
 
-    if state
-        .repo
-        .get_channel(channel_id)
-        .await
-        .map_err(api_error_from_repo)?
-        .is_none()
-    {
-        return Err(ApiError::NotFound);
+    require_channel_perm(&state, channel_id, user_id, Permissions::SEND_MESSAGES).await?;
+
+    // If attachments are referenced, ATTACH_FILES is also required.
+    if !req.attachment_ids.is_empty() {
+        require_channel_perm(&state, channel_id, user_id, Permissions::ATTACH_FILES).await?;
     }
 
     let message = state
         .repo
-        .insert_message(channel_id, user_id, content)
+        .insert_message(channel_id, user_id, content, &req.attachment_ids)
         .await
         .map_err(api_error_from_repo)?;
     let _ = state.events.send(message.clone());

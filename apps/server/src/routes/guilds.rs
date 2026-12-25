@@ -1,7 +1,7 @@
 //! Guild listing and creation endpoints.
 
 use axum::{extract::State, http::StatusCode, Json};
-use sicard_core::{validate_guild_name, ChannelKind, CreateGuildRequest, Guild};
+use sicard_core::{validate_guild_name, CreateGuildRequest, Guild};
 
 use crate::{
     auth::CurrentUser,
@@ -9,7 +9,7 @@ use crate::{
     state::AppState,
 };
 
-/// Lists guilds the current user owns or belongs to.
+/// Lists guilds the current user belongs to.
 pub async fn list_guilds(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
@@ -22,7 +22,7 @@ pub async fn list_guilds(
     Ok(Json(guilds))
 }
 
-/// Creates a guild owned by the current user and a default `#general` text channel.
+/// Creates a guild owned by the current user. The repo seeds roles, owner membership, and #general.
 pub async fn create_guild(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
@@ -34,14 +34,5 @@ pub async fn create_guild(
         .create_guild(name, user_id)
         .await
         .map_err(api_error_from_repo)?;
-
-    if let Err(err) = state
-        .repo
-        .create_channel(guild.id, "general".to_owned(), ChannelKind::Text)
-        .await
-    {
-        tracing::warn!(error = %err, guild_id = %guild.id, "failed to create default #general channel");
-    }
-
     Ok((StatusCode::CREATED, Json(guild)))
 }
