@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
+use std::collections::HashMap;
 
 /// The kind of a guild channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,8 +93,14 @@ pub struct Attachment {
 pub struct Message {
     /// Stable message identifier.
     pub id: Uuid,
-    /// Identifier of the channel containing this message.
-    pub channel_id: Uuid,
+    /// Identifier of the guild channel containing this message, if any.
+    pub channel_id: Option<Uuid>,
+    /// Identifier of the DM channel containing this message, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dm_channel_id: Option<Uuid>,
+    /// Identifier of the thread this message belongs to, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<Uuid>,
     /// Identifier of the message author.
     pub author_id: Uuid,
     /// Author's username at the time the message was created.
@@ -105,7 +112,123 @@ pub struct Message {
     /// Attachments associated with this message.
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    /// Reactions on this message, with counts and caller state.
+    #[serde(default)]
+    pub reactions: Vec<Reaction>,
 }
+
+/// Aggregated reaction on a message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Reaction {
+    /// Emoji identifier (unicode or custom name).
+    pub emoji: String,
+    /// Number of users who reacted with this emoji.
+    pub count: i64,
+    /// Whether the requesting user reacted with this emoji.
+    pub me: bool,
+}
+
+/// A direct-message channel between users.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct DmChannel {
+    /// Stable DM channel identifier.
+    pub id: Uuid,
+    /// Members of the DM.
+    pub members: Vec<User>,
+    /// Timestamp of the most recent message, if any.
+    pub last_message_at: Option<DateTime<Utc>>,
+}
+
+/// Friendship status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FriendStatus {
+    /// Request sent but not yet accepted.
+    Pending,
+    /// Friendship accepted.
+    Accepted,
+    /// One side has blocked the other.
+    Blocked,
+}
+
+/// A friend relationship as seen by a user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Friend {
+    /// The other user.
+    pub user: User,
+    /// Current relationship status.
+    pub status: FriendStatus,
+}
+
+/// A thread attached to a parent message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Thread {
+    /// Stable thread identifier.
+    pub id: Uuid,
+    /// Parent message identifier.
+    pub parent_message_id: Uuid,
+    /// Channel containing the thread.
+    pub channel_id: Uuid,
+    /// Thread name.
+    pub name: String,
+    /// Number of messages in the thread.
+    pub message_count: i64,
+}
+
+/// A user notification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Notification {
+    /// Stable notification identifier.
+    pub id: Uuid,
+    /// Notification kind (e.g. "mention", "dm", "friend_request").
+    pub kind: String,
+    /// Arbitrary JSON payload.
+    pub payload: serde_json::Value,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Whether the notification has been read.
+    pub read: bool,
+}
+
+/// A message search hit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct SearchHit {
+    /// The matched message.
+    pub message: Message,
+    /// Name of the channel containing the message (or "DM" for DM hits).
+    pub channel_name: String,
+}
+
+/// Query parameters for message search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct SearchQuery {
+    /// Search text.
+    pub q: String,
+    /// Maximum number of results.
+    pub limit: Option<i64>,
+    /// Optional channel scope.
+    pub channel_id: Option<Uuid>,
+}
+
+/// A read-state entry for a channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ReadState {
+    /// Channel identifier.
+    pub channel_id: Uuid,
+    /// Last read message identifier.
+    pub last_read_message_id: Uuid,
+}
+
+/// Placeholder map type re-exported for convenience in consumers.
+pub type ReactionMap = HashMap<Uuid, Vec<Reaction>>;
 
 /// Request body for `POST /api/v1/auth/register`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,6 +279,54 @@ pub struct PostMessageRequest {
     /// Attachment IDs to associate with the message.
     #[serde(default)]
     pub attachment_ids: Vec<Uuid>,
+}
+
+/// Request body for creating/opening a DM.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct CreateDmRequest {
+    /// Username to open a DM with.
+    pub username: String,
+}
+
+/// Request body for sending a friend request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct FriendRequestBody {
+    /// Username to befriend.
+    pub username: String,
+}
+
+/// Request body for creating a thread.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct CreateThreadRequest {
+    /// Thread name.
+    pub name: String,
+}
+
+/// Request body for posting a thread message.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct PostThreadMessageRequest {
+    /// Message body.
+    pub content: String,
+}
+
+/// Request body for acknowledging a channel read position.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct AckRequest {
+    /// Last read message id.
+    pub message_id: Uuid,
+}
+
+/// Request body for marking notifications as read.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct MarkNotificationsReadRequest {
+    /// Specific notification IDs to mark read; all when omitted.
+    pub ids: Option<Vec<Uuid>>,
 }
 
 /// Request body for `POST /api/v1/guilds/{guild_id}/roles`.
@@ -219,6 +390,15 @@ pub enum ValidationError {
     /// Message content exceeds 4000 characters.
     #[error("message content must be at most 4000 characters")]
     MessageTooLong,
+    /// Emoji is empty or too long.
+    #[error("emoji must be between 1 and 32 characters")]
+    EmojiInvalid,
+    /// Thread name length outside 1..=80 characters.
+    #[error("thread name must be between 1 and 80 characters")]
+    ThreadNameLength,
+    /// Search query is empty or too long.
+    #[error("search query must be between 1 and 100 characters")]
+    SearchQueryInvalid,
 }
 
 /// Validates and trims a username: 3..=32 chars of ASCII alphanumerics, `_`, `-`, `.`.
@@ -284,6 +464,36 @@ pub fn validate_message_content(input: &str) -> Result<String, ValidationError> 
     }
     if trimmed.chars().count() > 4000 {
         return Err(ValidationError::MessageTooLong);
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Validates an emoji token: 1..=32 chars after trim, non-empty.
+pub fn validate_emoji(input: &str) -> Result<String, ValidationError> {
+    let trimmed = input.trim();
+    let len = trimmed.chars().count();
+    if !(1..=32).contains(&len) {
+        return Err(ValidationError::EmojiInvalid);
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Validates a thread name: 1..=80 chars after trim.
+pub fn validate_thread_name(input: &str) -> Result<String, ValidationError> {
+    let trimmed = input.trim();
+    let len = trimmed.chars().count();
+    if !(1..=80).contains(&len) {
+        return Err(ValidationError::ThreadNameLength);
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Validates a search query: 1..=100 chars after trim.
+pub fn validate_search_query(input: &str) -> Result<String, ValidationError> {
+    let trimmed = input.trim();
+    let len = trimmed.chars().count();
+    if !(1..=100).contains(&len) {
+        return Err(ValidationError::SearchQueryInvalid);
     }
     Ok(trimmed.to_owned())
 }
@@ -386,6 +596,36 @@ mod tests {
         assert_eq!(
             validate_channel_name(&"c".repeat(65)),
             Err(ValidationError::ChannelNameLength)
+        );
+    }
+
+    #[test]
+    fn emoji_validation() {
+        assert_eq!(validate_emoji("👍").unwrap(), "👍");
+        assert_eq!(validate_emoji("  :fire:  ").unwrap(), ":fire:");
+        assert_eq!(validate_emoji(""), Err(ValidationError::EmojiInvalid));
+        assert_eq!(validate_emoji("   "), Err(ValidationError::EmojiInvalid));
+        assert_eq!(validate_emoji(&"e".repeat(33)), Err(ValidationError::EmojiInvalid));
+    }
+
+    #[test]
+    fn thread_name_validation() {
+        assert_eq!(validate_thread_name("Bug report").unwrap(), "Bug report");
+        assert_eq!(validate_thread_name(""), Err(ValidationError::ThreadNameLength));
+        assert_eq!(
+            validate_thread_name(&"t".repeat(81)),
+            Err(ValidationError::ThreadNameLength)
+        );
+    }
+
+    #[test]
+    fn search_query_validation() {
+        assert_eq!(validate_search_query("  hello world ").unwrap(), "hello world");
+        assert_eq!(validate_search_query(""), Err(ValidationError::SearchQueryInvalid));
+        assert_eq!(validate_search_query("   "), Err(ValidationError::SearchQueryInvalid));
+        assert_eq!(
+            validate_search_query(&"q".repeat(101)),
+            Err(ValidationError::SearchQueryInvalid)
         );
     }
 }
