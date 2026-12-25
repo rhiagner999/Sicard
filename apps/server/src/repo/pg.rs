@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sicard_core::{
     Application, Attachment, Channel, ChannelKind, ChannelOverwrite, DmChannel, Friend, FriendStatus,
-    Guild, Message, Notification, Permissions, Reaction, ReadState, Role, SearchHit, Thread, User,
-    VoiceState, Webhook,
+    Guild, GuildEmoji, GuildSticker, Message, Notification, Permissions, Reaction, ReadState, Role,
+    SearchHit, Thread, User, VoiceState, Webhook,
 };
 use sqlx::{postgres::PgRow, PgPool, Row};
 use uuid::Uuid;
@@ -1660,6 +1660,97 @@ impl Repo for PgRepo {
         Ok(map_user(&row))
     }
 
+    async fn create_emoji(&self, emoji: GuildEmoji) -> anyhow::Result<GuildEmoji> {
+        let row = sqlx::query(
+            "INSERT INTO guild_emojis (id, guild_id, name, image_url, uploader_id)
+             VALUES ($1,$2,$3,$4,$5)
+             RETURNING id, guild_id, name, image_url, uploader_id, created_at",
+        )
+        .bind(emoji.id)
+        .bind(emoji.guild_id)
+        .bind(&emoji.name)
+        .bind(&emoji.image_url)
+        .bind(emoji.uploader_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|err| {
+            if is_sqlstate(&err, "23505") {
+                anyhow::Error::new(RepoError::EmojiNameTaken)
+            } else {
+                anyhow::Error::from(err)
+            }
+        })?;
+        Ok(map_emoji(&row))
+    }
+
+    async fn list_emojis(&self, guild_id: Uuid) -> anyhow::Result<Vec<GuildEmoji>> {
+        let rows = sqlx::query(
+            "SELECT id, guild_id, name, image_url, uploader_id, created_at FROM guild_emojis WHERE guild_id = $1 ORDER BY name",
+        )
+        .bind(guild_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(map_emoji).collect())
+    }
+
+    async fn delete_emoji(&self, guild_id: Uuid, emoji_id: Uuid) -> anyhow::Result<()> {
+        let result = sqlx::query("DELETE FROM guild_emojis WHERE id = $1 AND guild_id = $2")
+            .bind(emoji_id)
+            .bind(guild_id)
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(RepoError::EmojiNotFound.into());
+        }
+        Ok(())
+    }
+
+    async fn create_sticker(&self, sticker: GuildSticker) -> anyhow::Result<GuildSticker> {
+        let row = sqlx::query(
+            "INSERT INTO guild_stickers (id, guild_id, name, description, image_url, uploader_id)
+             VALUES ($1,$2,$3,$4,$5,$6)
+             RETURNING id, guild_id, name, description, image_url, uploader_id, created_at",
+        )
+        .bind(sticker.id)
+        .bind(sticker.guild_id)
+        .bind(&sticker.name)
+        .bind(&sticker.description)
+        .bind(&sticker.image_url)
+        .bind(sticker.uploader_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|err| {
+            if is_sqlstate(&err, "23505") {
+                anyhow::Error::new(RepoError::StickerNameTaken)
+            } else {
+                anyhow::Error::from(err)
+            }
+        })?;
+        Ok(map_sticker(&row))
+    }
+
+    async fn list_stickers(&self, guild_id: Uuid) -> anyhow::Result<Vec<GuildSticker>> {
+        let rows = sqlx::query(
+            "SELECT id, guild_id, name, description, image_url, uploader_id, created_at FROM guild_stickers WHERE guild_id = $1 ORDER BY name",
+        )
+        .bind(guild_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(map_sticker).collect())
+    }
+
+    async fn delete_sticker(&self, guild_id: Uuid, sticker_id: Uuid) -> anyhow::Result<()> {
+        let result = sqlx::query("DELETE FROM guild_stickers WHERE id = $1 AND guild_id = $2")
+            .bind(sticker_id)
+            .bind(guild_id)
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(RepoError::StickerNotFound.into());
+        }
+        Ok(())
+    }
+
     fn backend_name(&self) -> &'static str {
         "postgres"
     }
@@ -1709,6 +1800,29 @@ fn map_webhook(row: &PgRow) -> Webhook {
         name: row.get("name"),
         token: row.get("token"),
         avatar_url: row.get("avatar_url"),
+        created_at: row.get("created_at"),
+    }
+}
+
+fn map_emoji(row: &PgRow) -> GuildEmoji {
+    GuildEmoji {
+        id: row.get("id"),
+        guild_id: row.get("guild_id"),
+        name: row.get("name"),
+        image_url: row.get("image_url"),
+        uploader_id: row.get("uploader_id"),
+        created_at: row.get("created_at"),
+    }
+}
+
+fn map_sticker(row: &PgRow) -> GuildSticker {
+    GuildSticker {
+        id: row.get("id"),
+        guild_id: row.get("guild_id"),
+        name: row.get("name"),
+        description: row.get("description"),
+        image_url: row.get("image_url"),
+        uploader_id: row.get("uploader_id"),
         created_at: row.get("created_at"),
     }
 }

@@ -6,9 +6,10 @@ interface Props {
   onSelect: (id: string) => void;
   onOpenDms: () => void;
   dmsActive: boolean;
+  onOpenSettings: () => void;
 }
 
-export function ServerRail({ servers, onSelect, onOpenDms, dmsActive }: Props) {
+export function ServerRail({ servers, onSelect, onOpenDms, dmsActive, onOpenSettings }: Props) {
   return (
     <nav className="rail" aria-label="Servers">
       <button
@@ -35,7 +36,7 @@ export function ServerRail({ servers, onSelect, onOpenDms, dmsActive }: Props) {
       <button type="button" className="rail__item rail__item--add" aria-label="Add server">
         <Icon name="plus" size={20} />
       </button>
-      <button type="button" className="rail__item rail__item--gear" aria-label="Settings">
+      <button type="button" className="rail__item rail__item--gear" aria-label="Settings" onClick={onOpenSettings}>
         <Icon name="gear" size={18} />
       </button>
     </nav>

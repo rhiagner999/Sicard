@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sicard_core::{
     Application, Attachment, Channel, ChannelKind, ChannelOverwrite, DmChannel, Friend, Guild,
-    Message, Notification, Permissions, ReadState, Role, SearchHit, Thread, User, VoiceState, Webhook,
+    GuildEmoji, GuildSticker, Message, Notification, Permissions, ReadState, Role, SearchHit, Thread,
+    User, VoiceState, Webhook,
 };
 use std::collections::HashMap;
 use thiserror::Error;
@@ -49,6 +50,18 @@ pub enum RepoError {
     /// The referenced application does not exist.
     #[error("application not found")]
     ApplicationNotFound,
+    /// The custom emoji name is already used in this guild.
+    #[error("emoji name already taken")]
+    EmojiNameTaken,
+    /// The referenced emoji does not exist.
+    #[error("emoji not found")]
+    EmojiNotFound,
+    /// The sticker name is already used in this guild.
+    #[error("sticker name already taken")]
+    StickerNameTaken,
+    /// The referenced sticker does not exist.
+    #[error("sticker not found")]
+    StickerNotFound,
     /// The referenced webhook does not exist.
     #[error("webhook not found")]
     WebhookNotFound,
@@ -465,6 +478,24 @@ pub trait Repo: Send + Sync {
 
     /// Creates a bot user row (no password login).
     async fn create_bot_user(&self, username: String, display_name: String) -> anyhow::Result<User>;
+
+    /// Creates a custom emoji for a guild.
+    async fn create_emoji(&self, emoji: GuildEmoji) -> anyhow::Result<GuildEmoji>;
+
+    /// Lists a guild's custom emoji.
+    async fn list_emojis(&self, guild_id: Uuid) -> anyhow::Result<Vec<GuildEmoji>>;
+
+    /// Deletes a guild emoji.
+    async fn delete_emoji(&self, guild_id: Uuid, emoji_id: Uuid) -> anyhow::Result<()>;
+
+    /// Creates a sticker for a guild.
+    async fn create_sticker(&self, sticker: GuildSticker) -> anyhow::Result<GuildSticker>;
+
+    /// Lists a guild's stickers.
+    async fn list_stickers(&self, guild_id: Uuid) -> anyhow::Result<Vec<GuildSticker>>;
+
+    /// Deletes a guild sticker.
+    async fn delete_sticker(&self, guild_id: Uuid, sticker_id: Uuid) -> anyhow::Result<()>;
 
     /// Human-readable name of this backend, reported by `/health`.
     fn backend_name(&self) -> &'static str;

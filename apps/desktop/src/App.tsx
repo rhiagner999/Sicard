@@ -4,7 +4,9 @@ import { ChatPane } from "./components/ChatPane";
 import { DmSidebar } from "./components/DmSidebar";
 import { MemberList } from "./components/MemberList";
 import { ServerRail } from "./components/ServerRail";
+import type { CustomEmoji } from "./components/EmojiPicker";
 import { NotificationPopover, type NotificationItem } from "./components/NotificationPopover";
+import { ThemeMenu, type Theme } from "./components/ThemeMenu";
 import { SearchPanel, type SearchHit } from "./components/SearchPanel";
 import { ThreadPanel } from "./components/ThreadPanel";
 import { VoiceStage } from "./components/VoiceStage";
@@ -78,6 +80,23 @@ export default function App() {
     if (typeof window === "undefined") return false;
     return new URLSearchParams(window.location.search).has("search");
   });
+  const [theme, setTheme] = useState<Theme>(() => {
+    if (typeof window === "undefined") return "midnight";
+    return (window.localStorage.getItem("sicard-theme") as Theme | null) ?? "midnight";
+  });
+  const [themeMenuOpen, setThemeMenuOpen] = useState(() => {
+    if (typeof window === "undefined") return false;
+    return new URLSearchParams(window.location.search).get("theme") === "1";
+  });
+  const [emojis] = useState<CustomEmoji[]>([
+    { id: "e1", name: "party_parrot", imageUrl: "https://api.dicebear.com/9.x/shapes/svg?seed=parrot" },
+    { id: "e2", name: "ship_it", imageUrl: "https://api.dicebear.com/9.x/shapes/svg?seed=ship" },
+    { id: "e3", name: "lgtm", imageUrl: "https://api.dicebear.com/9.x/shapes/svg?seed=lgtm" },
+  ]);
+  const [stickers] = useState<CustomEmoji[]>([
+    { id: "s1", name: "deploy", imageUrl: "https://api.dicebear.com/9.x/shapes/svg?seed=deploy" },
+    { id: "s2", name: "nice", imageUrl: "https://api.dicebear.com/9.x/shapes/svg?seed=nice" },
+  ]);
   const [notificationsOpen, setNotificationsOpen] = useState(() => {
     if (typeof window === "undefined") return false;
     return new URLSearchParams(window.location.search).get("notifications") === "1";
@@ -218,6 +237,11 @@ export default function App() {
     ]);
   }
 
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem("sicard-theme", theme);
+  }, [theme]);
+
   return (
     <div className={`app${openThread ? " app--thread" : ""}`}>
       <ServerRail
@@ -228,6 +252,7 @@ export default function App() {
         }}
         onOpenDms={() => setView("dm")}
         dmsActive={view === "dm"}
+        onOpenSettings={() => setThemeMenuOpen((open) => !open)}
       />
       {view === "guild" ? (
         <ChannelSidebar
@@ -293,8 +318,20 @@ export default function App() {
           }}
           onOpenNotifications={() => setNotificationsOpen((open) => !open)}
           unreadNotifications={unreadNotifications}
+          emojis={emojis}
+          stickers={stickers}
         />
       )}
+      {themeMenuOpen ? (
+        <ThemeMenu
+          theme={theme}
+          onChange={(next) => {
+            setTheme(next);
+            setThemeMenuOpen(false);
+          }}
+          onClose={() => setThemeMenuOpen(false)}
+        />
+      ) : null}
       {notificationsOpen ? (
         <NotificationPopover
           items={notifications}

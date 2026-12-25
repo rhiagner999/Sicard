@@ -18,6 +18,7 @@ pub mod search;
 pub mod threads;
 pub mod voice;
 pub mod dev;
+pub mod emojis;
 pub mod voice_states;
 
 use axum::{
@@ -166,6 +167,22 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/bot/channels/{channel_id}/messages",
             get(dev::bot::list_messages).post(dev::bot::post_message),
+        )
+        .route(
+            "/api/v1/guilds/{guild_id}/emojis",
+            get(emojis::list_emojis).post(emojis::create_emoji),
+        )
+        .route(
+            "/api/v1/guilds/{guild_id}/emojis/{emoji_id}",
+            axum::routing::delete(emojis::delete_emoji),
+        )
+        .route(
+            "/api/v1/guilds/{guild_id}/stickers",
+            get(emojis::list_stickers).post(emojis::create_sticker),
+        )
+        .route(
+            "/api/v1/guilds/{guild_id}/stickers/{sticker_id}",
+            axum::routing::delete(emojis::delete_sticker),
         )
         .layer(TraceLayer::new_for_http())
         .layer(cors)

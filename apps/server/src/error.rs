@@ -47,7 +47,9 @@ impl From<ValidationError> for ApiError {
 /// Translates a repository error into an HTTP error, preserving known domain conflicts.
 pub fn api_error_from_repo(err: anyhow::Error) -> ApiError {
     match err.downcast_ref::<RepoError>() {
-        Some(RepoError::UsernameTaken)
+        Some(RepoError::EmojiNameTaken)
+        | Some(RepoError::StickerNameTaken)
+        | Some(RepoError::UsernameTaken)
         | Some(RepoError::RoleAlreadyAssigned)
         | Some(RepoError::FriendRequestExists) => ApiError::Conflict(err.to_string()),
         Some(RepoError::GuildNotFound)
@@ -62,7 +64,9 @@ pub fn api_error_from_repo(err: anyhow::Error) -> ApiError {
         | Some(RepoError::OverwriteNotFound)
         | Some(RepoError::VoiceStateNotFound)
         | Some(RepoError::ApplicationNotFound)
-        | Some(RepoError::WebhookNotFound) => ApiError::NotFound,
+        | Some(RepoError::WebhookNotFound)
+        | Some(RepoError::EmojiNotFound)
+        | Some(RepoError::StickerNotFound) => ApiError::NotFound,
         Some(RepoError::NotAMember) => {
             ApiError::Forbidden("you are not a member of this guild".to_owned())
         }

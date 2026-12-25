@@ -499,6 +499,9 @@ pub enum ValidationError {
     /// Webhook name length outside 1..=80 characters.
     #[error("webhook name must be between 1 and 80 characters")]
     WebhookNameInvalid,
+    /// Custom emoji name is not 2..=32 lowercase letters, digits or underscores.
+    #[error("emoji name must be 2-32 characters of lowercase letters, digits or underscores")]
+    EmojiNameInvalid,
     /// Requested OAuth2 scopes are unknown or duplicated.
     #[error("unknown or duplicated OAuth2 scope")]
     ScopesInvalid,
@@ -1025,5 +1028,97 @@ mod dev_platform_tests {
         let scopes = normalize_scopes(&["bot messages.read".to_owned()]).unwrap();
         assert_eq!(scopes, vec!["bot".to_owned(), "messages.read".to_owned()]);
         assert!(normalize_scopes(&["unknown.scope".to_owned()]).is_err());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Custom emoji and stickers
+// ---------------------------------------------------------------------------
+
+/// A custom emoji owned by a guild.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct GuildEmoji {
+    /// Emoji id.
+    pub id: Uuid,
+    /// Owning guild.
+    pub guild_id: Uuid,
+    /// Short name used as `:name:`.
+    pub name: String,
+    /// Image URL (uploaded attachment or external URL).
+    pub image_url: String,
+    /// Who added it.
+    pub uploader_id: Option<Uuid>,
+    /// Creation time.
+    pub created_at: DateTime<Utc>,
+}
+
+/// A sticker owned by a guild.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct GuildSticker {
+    /// Sticker id.
+    pub id: Uuid,
+    /// Owning guild.
+    pub guild_id: Uuid,
+    /// Display name.
+    pub name: String,
+    /// Short description.
+    pub description: String,
+    /// Image URL.
+    pub image_url: String,
+    /// Who added it.
+    pub uploader_id: Option<Uuid>,
+    /// Creation time.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Body for creating a custom emoji or sticker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct CreateEmojiRequest {
+    /// Short name (2..=32 characters, lowercase letters, digits and underscores).
+    pub name: String,
+    /// Image URL.
+    pub image_url: String,
+}
+
+/// Body for creating a sticker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct CreateStickerRequest {
+    /// Display name.
+    pub name: String,
+    /// Short description.
+    #[serde(default)]
+    pub description: String,
+    /// Image URL.
+    pub image_url: String,
+}
+
+/// Validates a custom emoji name: 2..=32 lowercase letters, digits or underscores.
+pub fn validate_emoji_name(input: &str) -> Result<String, ValidationError> {
+    let value = input.trim().to_lowercase();
+    let len = value.chars().count();
+    if !(2..=32).contains(&len)
+        || !value
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    {
+        return Err(ValidationError::EmojiNameInvalid);
+    }
+    Ok(value)
+}
+
+#[cfg(test)]
+mod emoji_tests {
+    use super::*;
+
+    #[test]
+    fn emoji_names_are_normalized_and_validated() {
+        assert_eq!(validate_emoji_name("Party_Parrot").unwrap(), "party_parrot");
+        assert!(validate_emoji_name("a").is_err());
+        assert!(validate_emoji_name("bad name").is_err());
+        assert!(validate_emoji_name("bad-name").is_err());
     }
 }

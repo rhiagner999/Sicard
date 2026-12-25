@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { EmojiPicker, type CustomEmoji } from "./EmojiPicker";
 import type { Message } from "../types";
 import { Icon } from "./Icon";
 
@@ -15,6 +16,10 @@ interface Props {
   onOpenNotifications?: () => void;
   /** Number of unread notifications, shown as a badge. */
   unreadNotifications?: number;
+  /** Custom emoji available in this guild. */
+  emojis?: CustomEmoji[];
+  /** Custom stickers available in this guild. */
+  stickers?: CustomEmoji[];
   /** Direct messages address a person instead of a channel. */
   direct?: boolean;
 }
@@ -29,8 +34,14 @@ export function ChatPane({
   onSearch,
   onOpenNotifications,
   unreadNotifications = 0,
+  emojis = [],
+  stickers = [],
 }: Props) {
   const [draft, setDraft] = useState("");
+  const [pickerOpen, setPickerOpen] = useState(() => {
+    if (typeof window === "undefined") return false;
+    return new URLSearchParams(window.location.search).get("picker") === "1";
+  });
 
   function submit() {
     const value = draft.trim();
@@ -120,6 +131,14 @@ export function ChatPane({
       </div>
 
       <div className="chat__footer">
+        {pickerOpen ? (
+          <EmojiPicker
+            emojis={emojis}
+            stickers={stickers}
+            onPick={(value) => setDraft((current) => `${current}${value}`)}
+            onClose={() => setPickerOpen(false)}
+          />
+        ) : null}
         <p className="typing">
           <span className="typing__dot" /> Elena Rostova is typing…
         </p>
@@ -143,7 +162,12 @@ export function ChatPane({
           <button type="button" className="composer__tool" aria-label="GIF">
             <Icon name="gif" size={18} />
           </button>
-          <button type="button" className="composer__tool" aria-label="Emoji">
+          <button
+            type="button"
+            className="composer__tool"
+            aria-label="Emoji and stickers"
+            onClick={() => setPickerOpen((open) => !open)}
+          >
             <Icon name="emoji" size={18} />
           </button>
           <button type="button" className="composer__tool" aria-label="Voice message">

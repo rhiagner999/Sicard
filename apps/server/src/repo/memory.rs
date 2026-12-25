@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sicard_core::{
     Application, Attachment, Channel, ChannelKind, ChannelOverwrite, DmChannel, Friend, FriendStatus,
-    Guild, Message, Notification, Permissions, Reaction, ReadState, Role, SearchHit, Thread, User,
-    VoiceState, Webhook,
+    Guild, GuildEmoji, GuildSticker, Message, Notification, Permissions, Reaction, ReadState, Role,
+    SearchHit, Thread, User, VoiceState, Webhook,
 };
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -48,6 +48,8 @@ struct Store {
     oauth_codes: HashMap<String, StoredOAuthCode>,                    // code -> grant
     oauth_tokens: HashMap<String, StoredOAuthToken>,                  // token -> grant
     bot_guilds: HashMap<Uuid, Vec<Uuid>>,                             // bot_user_id -> guild ids
+    emojis: HashMap<Uuid, GuildEmoji>,                                // emoji_id -> emoji
+    stickers: HashMap<Uuid, GuildSticker>,                            // sticker_id -> sticker
 }
 
 #[derive(Debug, Clone)]
@@ -1575,6 +1577,74 @@ impl Repo for MemoryRepo {
             StoredUser { user: user.clone(), password_hash: String::new() },
         );
         Ok(user)
+    }
+
+    async fn create_emoji(&self, emoji: GuildEmoji) -> anyhow::Result<GuildEmoji> {
+        let mut store = self.store.write().await;
+        if store
+            .emojis
+            .values()
+            .any(|existing| existing.guild_id == emoji.guild_id && existing.name == emoji.name)
+        {
+            return Err(RepoError::EmojiNameTaken.into());
+        }
+        store.emojis.insert(emoji.id, emoji.clone());
+        Ok(emoji)
+    }
+
+    async fn list_emojis(&self, guild_id: Uuid) -> anyhow::Result<Vec<GuildEmoji>> {
+        let store = self.store.read().await;
+        Ok(store
+            .emojis
+            .values()
+            .filter(|emoji| emoji.guild_id == guild_id)
+            .cloned()
+            .collect())
+    }
+
+    async fn delete_emoji(&self, guild_id: Uuid, emoji_id: Uuid) -> anyhow::Result<()> {
+        let mut store = self.store.write().await;
+        match store.emojis.get(&emoji_id) {
+            Some(emoji) if emoji.guild_id == guild_id => {
+                store.emojis.remove(&emoji_id);
+                Ok(())
+            }
+            _ => Err(RepoError::EmojiNotFound.into()),
+        }
+    }
+
+    async fn create_sticker(&self, sticker: GuildSticker) -> anyhow::Result<GuildSticker> {
+        let mut store = self.store.write().await;
+        if store
+            .stickers
+            .values()
+            .any(|existing| existing.guild_id == sticker.guild_id && existing.name == sticker.name)
+        {
+            return Err(RepoError::StickerNameTaken.into());
+        }
+        store.stickers.insert(sticker.id, sticker.clone());
+        Ok(sticker)
+    }
+
+    async fn list_stickers(&self, guild_id: Uuid) -> anyhow::Result<Vec<GuildSticker>> {
+        let store = self.store.read().await;
+        Ok(store
+            .stickers
+            .values()
+            .filter(|sticker| sticker.guild_id == guild_id)
+            .cloned()
+            .collect())
+    }
+
+    async fn delete_sticker(&self, guild_id: Uuid, sticker_id: Uuid) -> anyhow::Result<()> {
+        let mut store = self.store.write().await;
+        match store.stickers.get(&sticker_id) {
+            Some(sticker) if sticker.guild_id == guild_id => {
+                store.stickers.remove(&sticker_id);
+                Ok(())
+            }
+            _ => Err(RepoError::StickerNotFound.into()),
+        }
     }
 
     fn backend_name(&self) -> &'static str {
