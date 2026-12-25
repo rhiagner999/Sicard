@@ -75,11 +75,22 @@ pub async fn list_messages(
 
     require_channel_perm(&state, channel_id, user_id, Permissions::VIEW_CHANNEL).await?;
 
-    let messages = state
+    let mut messages = state
         .repo
         .list_messages(channel_id, limit, before)
         .await
         .map_err(api_error_from_repo)?;
+    let ids: Vec<Uuid> = messages.iter().map(|m| m.id).collect();
+    let reactions = state
+        .repo
+        .list_reactions(&ids, user_id)
+        .await
+        .map_err(api_error_from_repo)?;
+    for m in &mut messages {
+        if let Some(r) = reactions.get(&m.id) {
+            m.reactions = r.clone();
+        }
+    }
     Ok(Json(messages))
 }
 
@@ -94,16 +105,34 @@ pub async fn post_message(
 
     require_channel_perm(&state, channel_id, user_id, Permissions::SEND_MESSAGES).await?;
 
-    // If attachments are referenced, ATTACH_FILES is also required.
     if !req.attachment_ids.is_empty() {
         require_channel_perm(&state, channel_id, user_id, Permissions::ATTACH_FILES).await?;
     }
 
     let message = state
         .repo
-        .insert_message(channel_id, user_id, content, &req.attachment_ids)
+        .insert_message(channel_id, user_id, content.clone(), &req.attachment_ids)
         .await
         .map_err(api_error_from_repo)?;
-    let _ = state.events.send(message.clone());
+    let _ = state.events.send(GatewayEvent::Message(message.clone()));
+
+    // Mention notifications (best-effort, small helper logic)
+    if let Some(guild_id) = state
+        .repo
+        .channel_guild_id(channel_id)
+        .await
+        .map_err(api_error_from_repo)?
+    {
+        crate::routes::notify::notify_mentions(
+            &state,
+            guild_id,
+            channel_id,
+            &content,
+            message.id,
+            user_id,
+        )
+        .await;
+    }
+
     Ok((StatusCode::CREATED, Json(message)))
 }

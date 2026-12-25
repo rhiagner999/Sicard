@@ -3,10 +3,18 @@
 pub mod attachments;
 pub mod auth_routes;
 pub mod channels;
+pub mod dms;
+pub mod friends;
 pub mod gateway;
 pub mod guilds;
 pub mod messages;
+pub mod notifications;
+pub mod notify;
+pub mod reactions;
+pub mod read_states;
 pub mod roles;
+pub mod search;
+pub mod threads;
 pub mod voice;
 
 use axum::{
@@ -56,6 +64,22 @@ pub fn router(state: AppState) -> Router {
             get(messages::list_messages).post(messages::post_message),
         )
         .route(
+            "/api/v1/channels/{channel_id}/messages/{message_id}/reactions/{emoji}",
+            put(reactions::add_reaction).delete(reactions::remove_reaction),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/messages/{message_id}/threads",
+            post(threads::create_thread),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/threads",
+            get(threads::list_threads),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/ack",
+            post(read_states::ack),
+        )
+        .route(
             "/api/v1/channels/{channel_id}/attachments",
             post(attachments::upload_attachment),
         )
@@ -67,6 +91,18 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/channels/{channel_id}/voice/token",
             post(voice::voice_token),
         )
+        .route("/api/v1/threads/{thread_id}/messages", get(threads::list_thread_messages).post(threads::post_thread_message))
+        .route("/api/v1/friends", get(friends::list_friends))
+        .route("/api/v1/friends/requests", post(friends::send_friend_request))
+        .route("/api/v1/friends/requests/{username}/accept", post(friends::accept_friend_request))
+        .route("/api/v1/friends/requests/{username}/decline", post(friends::decline_friend_request))
+        .route("/api/v1/friends/{username}", axum::routing::delete(friends::remove_friend))
+        .route("/api/v1/dms", get(dms::list_dms).post(dms::open_dm))
+        .route("/api/v1/dms/{dm_id}/messages", get(dms::list_dm_messages).post(dms::post_dm_message))
+        .route("/api/v1/notifications", get(notifications::list_notifications))
+        .route("/api/v1/notifications/read", post(notifications::mark_notifications_read))
+        .route("/api/v1/read-states", get(read_states::list_read_states))
+        .route("/api/v1/search", get(search::search))
         .route("/api/v1/gateway", get(gateway::gateway))
         .layer(TraceLayer::new_for_http())
         .layer(cors)

@@ -36,6 +36,7 @@ struct Store {
     dm_members: HashMap<Uuid, Vec<Uuid>>, // dm_id -> user_ids
     reactions: HashMap<Uuid, StoredReaction>, // reaction_id -> reaction
     threads: HashMap<Uuid, Thread>,
+    thread_created_at: HashMap<Uuid, DateTime<Utc>>,
     read_states: HashMap<(Uuid, Uuid), Uuid>, // (user_id, channel_id) -> last_read_message_id
     notifications: HashMap<Uuid, StoredNotification>,
 }
@@ -569,6 +570,11 @@ impl Repo for MemoryRepo {
         Ok(out)
     }
 
+    async fn get_message(&self, message_id: Uuid) -> anyhow::Result<Option<Message>> {
+        let store = self.store.read().await;
+        Ok(store.messages.get(&message_id).cloned())
+    }
+
     async fn send_friend_request(&self, from: Uuid, to_username: &str) -> anyhow::Result<Friend> {
         let mut store = self.store.write().await;
         let to_id = store
@@ -577,7 +583,7 @@ impl Repo for MemoryRepo {
             .copied()
             .ok_or(RepoError::UserNotFound)?;
         if to_id == from {
-            return Err(anyhow::anyhow!("cannot friend yourself"));
+            return Err(RepoError::CannotFriendSelf.into());
         }
         // check existing in either direction
         let existing = store.friendships.values().find(|f| {
@@ -687,7 +693,7 @@ impl Repo for MemoryRepo {
             .copied()
             .ok_or(RepoError::UserNotFound)?;
         if user_a == user_b {
-            return Err(anyhow::anyhow!("cannot DM yourself"));
+            return Err(RepoError::CannotDmSelf.into());
         }
         // find existing DM with exactly these 2 members
         let existing = store.dm_channels.keys().copied().find(|dm_id| {
@@ -823,8 +829,10 @@ impl Repo for MemoryRepo {
             channel_id,
             name,
             message_count: 0,
+            created_at: now(),
         };
         store.threads.insert(thread.id, thread.clone());
+        store.thread_created_at.insert(thread.id, now());
         Ok(thread)
     }
 
@@ -834,7 +842,7 @@ impl Repo for MemoryRepo {
         for t in &mut threads {
             t.message_count = store.messages.values().filter(|m| m.thread_id == Some(t.id)).count() as i64;
         }
-        threads.sort_by_key(|t| t.created_at);
+        threads.sort_by(|a, b| store.thread_created_at.get(&a.id).cmp(&store.thread_created_at.get(&b.id)).then(a.id.cmp(&b.id)));
         Ok(threads)
     }
 
@@ -929,7 +937,8 @@ impl Repo for MemoryRepo {
     async fn set_last_read(&self, user_id: Uuid, channel_id: Uuid, message_id: Uuid) -> anyhow::Result<()> {
         let mut store = self.store.write().await;
         if !store.channels.contains_key(&channel_id) { return Err(RepoError::ChannelNotFound.into()); }
-        if !store.messages.contains_key(&message_id) { return Err(RepoError::MessageNotFound.into()); }
+        let msg = store.messages.get(&message_id).ok_or(RepoError::MessageNotFound)?;
+        if msg.channel_id != Some(channel_id) { return Err(RepoError::MessageNotFound.into()); }
         store.read_states.insert((user_id, channel_id), message_id);
         Ok(())
     }
@@ -947,6 +956,16 @@ impl Repo for MemoryRepo {
         let mut hits: Vec<SearchHit> = Vec::new();
         for m in store.messages.values() {
             if !m.content.to_lowercase().contains(&ql) { continue; }
+            if let Some(tid) = m.thread_id {
+                // Thread messages live in their parent channel.
+                let Some(thread) = store.threads.get(&tid) else { continue; };
+                let cid = thread.channel_id;
+                if let Some(filter) = channel_id { if cid != filter { continue; } }
+                let Some(ch) = store.channels.get(&cid) else { continue; };
+                if !store.members.contains_key(&(ch.guild_id, user_id)) { continue; }
+                hits.push(SearchHit { message: m.clone(), channel_name: ch.name.clone() });
+                continue;
+            }
             if let Some(cid) = m.channel_id {
                 if let Some(filter) = channel_id { if cid != filter { continue; } }
                 let Some(ch) = store.channels.get(&cid) else { continue; };

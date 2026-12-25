@@ -58,6 +58,12 @@ pub enum RepoError {
     /// The user is not allowed to perform this DM action.
     #[error("not a dm member")]
     NotADmMember,
+    /// A user cannot send a friend request to themselves.
+    #[error("cannot friend yourself")]
+    CannotFriendSelf,
+    /// A user cannot open a DM with themselves.
+    #[error("cannot DM yourself")]
+    CannotDmSelf,
 }
 
 /// Persistence interface for Sicard entities.
@@ -173,6 +179,9 @@ pub trait Repo: Send + Sync {
         message_ids: &[Uuid],
         viewer_id: Uuid,
     ) -> anyhow::Result<HashMap<Uuid, Vec<sicard_core::Reaction>>>;
+
+    /// Looks up a message by identifier.
+    async fn get_message(&self, message_id: Uuid) -> anyhow::Result<Option<Message>>;
 
     /// Sends a friend request from `from` to the user named `to_username`.
     async fn send_friend_request(&self, from: Uuid, to_username: &str) -> anyhow::Result<Friend>;

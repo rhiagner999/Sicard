@@ -177,6 +177,8 @@ pub struct Thread {
     pub name: String,
     /// Number of messages in the thread.
     pub message_count: i64,
+    /// Creation time.
+    pub created_at: DateTime<Utc>,
 }
 
 /// A user notification.

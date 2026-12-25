@@ -32,8 +32,13 @@ CREATE INDEX IF NOT EXISTS idx_dm_members_user_id ON dm_members(user_id);
 -- Allow messages to belong to either a guild channel or a DM channel.
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS dm_channel_id UUID REFERENCES dm_channels(id) ON DELETE CASCADE;
 ALTER TABLE messages ALTER COLUMN channel_id DROP NOT NULL;
-ALTER TABLE messages ADD CONSTRAINT messages_channel_xor_dm
-    CHECK ((channel_id IS NOT NULL AND dm_channel_id IS NULL) OR (channel_id IS NULL AND dm_channel_id IS NOT NULL));
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'messages_channel_xor_dm') THEN
+        ALTER TABLE messages ADD CONSTRAINT messages_channel_xor_dm
+            CHECK ((channel_id IS NOT NULL AND dm_channel_id IS NULL) OR (channel_id IS NULL AND dm_channel_id IS NOT NULL));
+    END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_messages_dm_channel_created_at ON messages(dm_channel_id, created_at DESC);
 

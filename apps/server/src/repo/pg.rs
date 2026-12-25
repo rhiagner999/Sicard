@@ -3,7 +3,10 @@
 use anyhow::{bail, Context};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use sicard_core::{Attachment, Channel, ChannelKind, Guild, Message, Permissions, Role, User};
+use sicard_core::{
+    Attachment, Channel, ChannelKind, DmChannel, Friend, FriendStatus, Guild, Message, Notification,
+    Permissions, ReadState, Role, SearchHit, Thread, User,
+};
 use sqlx::{postgres::PgRow, PgPool, Row};
 use uuid::Uuid;
 
@@ -549,7 +552,6 @@ impl Repo for PgRepo {
     }
 
     async fn list_roles(&self, guild_id: Uuid) -> anyhow::Result<Vec<Role>> {
-        // ensure guild exists
         let g: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM guilds WHERE id = $1")
             .bind(guild_id)
             .fetch_optional(&self.pool)
@@ -559,8 +561,7 @@ impl Repo for PgRepo {
         }
         let rows = sqlx::query(
             "SELECT id, guild_id, name, color, position, permissions, is_default
-             FROM roles WHERE guild_id = $1
-             ORDER BY position ASC, name ASC, id ASC",
+             FROM roles WHERE guild_id = $1 ORDER BY position ASC, name ASC, id ASC",
         )
         .bind(guild_id)
         .fetch_all(&self.pool)
@@ -568,16 +569,10 @@ impl Repo for PgRepo {
         Ok(rows.iter().map(map_role).collect())
     }
 
-    async fn create_role(
-        &self,
-        guild_id: Uuid,
-        name: String,
-        color: u32,
-        permissions: Permissions,
-    ) -> anyhow::Result<Role> {
+    async fn create_role(&self, guild_id: Uuid, name: String, color: u32, permissions: Permissions) -> anyhow::Result<Role> {
         let row = sqlx::query(
             "INSERT INTO roles (id, guild_id, name, color, position, permissions, is_default)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             VALUES ($1, $2, $3, $4, $5, $6, FALSE)
              RETURNING id, guild_id, name, color, position, permissions, is_default",
         )
         .bind(Uuid::new_v4())
@@ -586,37 +581,24 @@ impl Repo for PgRepo {
         .bind(color as i32)
         .bind(1_i32)
         .bind(permissions.bits() as i64)
-        .bind(false)
         .fetch_one(&self.pool)
         .await
         .map_err(|err| {
-            if is_sqlstate(&err, "23503") {
-                anyhow::Error::new(RepoError::GuildNotFound)
-            } else {
-                anyhow::Error::from(err)
-            }
+            if is_sqlstate(&err, "23503") { anyhow::Error::new(RepoError::GuildNotFound) } else { anyhow::Error::from(err) }
         })?;
         Ok(map_role(&row))
     }
 
     async fn assign_role(&self, guild_id: Uuid, user_id: Uuid, role_id: Uuid) -> anyhow::Result<()> {
-        // validate role belongs to guild
-        let role_row: Option<(Uuid,)> =
-            sqlx::query_as("SELECT guild_id FROM roles WHERE id = $1")
-                .bind(role_id)
-                .fetch_optional(&self.pool)
-                .await?;
-        let Some((rgid,)) = role_row else {
-            return Err(RepoError::RoleNotFound.into());
-        };
-        if rgid != guild_id {
-            return Err(RepoError::RoleNotFound.into());
-        }
-        // ensure member
+        let role_row = sqlx::query("SELECT id, guild_id FROM roles WHERE id = $1")
+            .bind(role_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(role_row) = role_row else { return Err(RepoError::RoleNotFound.into()); };
+        let rg: Uuid = role_row.get("guild_id");
+        if rg != guild_id { return Err(RepoError::RoleNotFound.into()); }
         let is_member = self.is_member(guild_id, user_id).await?;
-        if !is_member {
-            return Err(RepoError::NotAMember.into());
-        }
+        if !is_member { return Err(RepoError::NotAMember.into()); }
         sqlx::query(
             "INSERT INTO member_roles (guild_id, user_id, role_id) VALUES ($1, $2, $3)
              ON CONFLICT DO NOTHING",
@@ -625,75 +607,430 @@ impl Repo for PgRepo {
         .bind(user_id)
         .bind(role_id)
         .execute(&self.pool)
-        .await
-        .map_err(|err| {
-            if is_sqlstate(&err, "23503") {
-                anyhow::Error::new(RepoError::NotAMember)
-            } else {
-                anyhow::Error::from(err)
-            }
-        })?;
+        .await?;
         Ok(())
     }
 
-    async fn create_attachment(
-        &self,
-        id: Uuid,
-        channel_id: Uuid,
-        uploader_id: Uuid,
-        filename: String,
-        content_type: String,
-        byte_size: i64,
-        storage_path: String,
-    ) -> anyhow::Result<Attachment> {
+    async fn create_attachment(&self, id: Uuid, channel_id: Uuid, uploader_id: Uuid, filename: String, content_type: String, byte_size: i64, storage_path: String) -> anyhow::Result<Attachment> {
         let row = sqlx::query(
             "INSERT INTO attachments (id, channel_id, uploader_id, filename, content_type, byte_size, storage_path)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)
              RETURNING id, channel_id, uploader_id, filename, content_type, byte_size, created_at",
         )
-        .bind(id)
-        .bind(channel_id)
-        .bind(uploader_id)
-        .bind(&filename)
-        .bind(&content_type)
-        .bind(byte_size)
-        .bind(&storage_path)
-        .fetch_one(&self.pool)
-        .await
+        .bind(id).bind(channel_id).bind(uploader_id).bind(&filename).bind(&content_type).bind(byte_size).bind(&storage_path)
+        .fetch_one(&self.pool).await
         .map_err(|err| {
-            if is_sqlstate(&err, "23503") {
-                anyhow::Error::new(RepoError::ChannelNotFound)
-            } else {
-                anyhow::Error::from(err)
-            }
+            if is_sqlstate(&err, "23503") { anyhow::Error::new(RepoError::ChannelNotFound) } else { anyhow::Error::from(err) }
         })?;
         Ok(map_attachment(&row))
     }
 
     async fn get_attachment(&self, id: Uuid) -> anyhow::Result<Option<Attachment>> {
         let row = sqlx::query(
-            "SELECT id, channel_id, uploader_id, filename, content_type, byte_size, created_at
-             FROM attachments WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?;
+            "SELECT id, channel_id, uploader_id, filename, content_type, byte_size, created_at FROM attachments WHERE id = $1",
+        ).bind(id).fetch_optional(&self.pool).await?;
         Ok(row.as_ref().map(map_attachment))
     }
 
     async fn list_attachments_for_channel(&self, channel_id: Uuid) -> anyhow::Result<Vec<Attachment>> {
         let rows = sqlx::query(
             "SELECT id, channel_id, uploader_id, filename, content_type, byte_size, created_at
-             FROM attachments WHERE channel_id = $1
-             ORDER BY created_at ASC, id ASC",
-        )
-        .bind(channel_id)
-        .fetch_all(&self.pool)
-        .await?;
+             FROM attachments WHERE channel_id = $1 ORDER BY created_at ASC, id ASC",
+        ).bind(channel_id).fetch_all(&self.pool).await?;
         Ok(rows.iter().map(map_attachment).collect())
+    }
+
+    async fn add_reaction(&self, message_id: Uuid, user_id: Uuid, emoji: &str) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO reactions (id, message_id, user_id, emoji) VALUES ($1,$2,$3,$4)
+             ON CONFLICT (message_id, user_id, emoji) DO NOTHING",
+        )
+        .bind(Uuid::new_v4()).bind(message_id).bind(user_id).bind(emoji)
+        .execute(&self.pool).await
+        .map_err(|err| {
+            if is_sqlstate(&err, "23503") { anyhow::Error::new(RepoError::MessageNotFound) } else { anyhow::Error::from(err) }
+        })?;
+        Ok(())
+    }
+
+    async fn remove_reaction(&self, message_id: Uuid, user_id: Uuid, emoji: &str) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM reactions WHERE message_id=$1 AND user_id=$2 AND emoji=$3")
+            .bind(message_id).bind(user_id).bind(emoji)
+            .execute(&self.pool).await?;
+        Ok(())
+    }
+
+    async fn list_reactions(&self, message_ids: &[Uuid], viewer_id: Uuid) -> anyhow::Result<std::collections::HashMap<Uuid, Vec<sicard_core::Reaction>>> {
+        use std::collections::HashMap;
+        let mut out: HashMap<Uuid, Vec<sicard_core::Reaction>> = HashMap::new();
+        if message_ids.is_empty() { return Ok(out); }
+        let rows = sqlx::query(
+            "SELECT message_id, emoji, COUNT(*)::bigint AS count,
+                    BOOL_OR(user_id = $2) AS me
+             FROM reactions
+             WHERE message_id = ANY($1)
+             GROUP BY message_id, emoji
+             ORDER BY emoji ASC",
+        )
+        .bind(message_ids).bind(viewer_id)
+        .fetch_all(&self.pool).await?;
+        for row in rows {
+            let mid: Uuid = row.get("message_id");
+            let emoji: String = row.get("emoji");
+            let count: i64 = row.get("count");
+            let me: bool = row.get("me");
+            out.entry(mid).or_default().push(sicard_core::Reaction { emoji, count, me });
+        }
+        for mid in message_ids { out.entry(*mid).or_default(); }
+        Ok(out)
+    }
+
+    async fn get_message(&self, message_id: Uuid) -> anyhow::Result<Option<Message>> {
+        let row = sqlx::query(
+            "SELECT m.id, m.channel_id, m.dm_channel_id, m.thread_id, m.author_id, u.username AS author_name, m.content, m.created_at
+             FROM messages m JOIN users u ON u.id = m.author_id WHERE m.id = $1",
+        )
+        .bind(message_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.as_ref().map(map_message))
+    }
+
+    async fn send_friend_request(&self, from: Uuid, to_username: &str) -> anyhow::Result<Friend> {
+        let to = self.find_user_by_username_public(to_username).await?.ok_or(RepoError::UserNotFound)?;
+        if to.id == from { return Err(RepoError::CannotFriendSelf.into()); }
+        // check existing either direction
+        let existing = sqlx::query(
+            "SELECT id, status FROM friendships
+             WHERE (requester_id=$1 AND addressee_id=$2) OR (requester_id=$2 AND addressee_id=$1)
+             LIMIT 1",
+        ).bind(from).bind(to.id).fetch_optional(&self.pool).await?;
+        if existing.is_some() { return Err(RepoError::FriendRequestExists.into()); }
+        sqlx::query(
+            "INSERT INTO friendships (id, requester_id, addressee_id, status) VALUES ($1,$2,$3,'pending')",
+        ).bind(Uuid::new_v4()).bind(from).bind(to.id).execute(&self.pool).await
+        .map_err(|err| if is_sqlstate(&err, "23505") { anyhow::Error::new(RepoError::FriendRequestExists) } else { anyhow::Error::from(err) })?;
+        Ok(Friend { user: to, status: sicard_core::FriendStatus::Pending })
+    }
+
+    async fn respond_friend_request(&self, to_user: Uuid, from_username: &str, accept: bool) -> anyhow::Result<Option<Friend>> {
+        let from = self.find_user_by_username_public(from_username).await?.ok_or(RepoError::UserNotFound)?;
+        let row = sqlx::query(
+            "SELECT id FROM friendships WHERE requester_id=$1 AND addressee_id=$2 AND status='pending'",
+        ).bind(from.id).bind(to_user).fetch_optional(&self.pool).await?;
+        let Some(row) = row else { return Err(RepoError::FriendRequestNotFound.into()); };
+        let id: Uuid = row.get("id");
+        if accept {
+            sqlx::query("UPDATE friendships SET status='accepted', responded_at=now() WHERE id=$1").bind(id).execute(&self.pool).await?;
+            Ok(Some(Friend { user: from, status: sicard_core::FriendStatus::Accepted }))
+        } else {
+            sqlx::query("DELETE FROM friendships WHERE id=$1").bind(id).execute(&self.pool).await?;
+            Ok(None)
+        }
+    }
+
+    async fn list_friends(&self, user_id: Uuid) -> anyhow::Result<Vec<Friend>> {
+        let rows = sqlx::query(
+            "SELECT f.status,
+                    u.id as uid, u.username, u.display_name, u.created_at
+             FROM friendships f
+             JOIN users u ON u.id = CASE WHEN f.requester_id = $1 THEN f.addressee_id ELSE f.requester_id END
+             WHERE f.requester_id = $1 OR f.addressee_id = $1
+             ORDER BY u.username ASC",
+        ).bind(user_id).fetch_all(&self.pool).await?;
+        let mut out = Vec::new();
+        for row in rows {
+            let status_str: String = row.get("status");
+            let status = match status_str.as_str() {
+                "accepted" => sicard_core::FriendStatus::Accepted,
+                "blocked" => sicard_core::FriendStatus::Blocked,
+                _ => sicard_core::FriendStatus::Pending,
+            };
+            let user = User { id: row.get("uid"), username: row.get("username"), display_name: row.get("display_name"), created_at: row.get("created_at") };
+            out.push(Friend { user, status });
+        }
+        Ok(out)
+    }
+
+    async fn remove_friend(&self, user_id: Uuid, other_username: &str) -> anyhow::Result<()> {
+        let other = self.find_user_by_username_public(other_username).await?.ok_or(RepoError::UserNotFound)?;
+        let res = sqlx::query(
+            "DELETE FROM friendships WHERE (requester_id=$1 AND addressee_id=$2) OR (requester_id=$2 AND addressee_id=$1)",
+        ).bind(user_id).bind(other.id).execute(&self.pool).await?;
+        if res.rows_affected() == 0 { return Err(RepoError::FriendRequestNotFound.into()); }
+        Ok(())
+    }
+
+    async fn open_dm(&self, user_a: Uuid, other_username: &str) -> anyhow::Result<DmChannel> {
+        let other = self.find_user_by_username_public(other_username).await?.ok_or(RepoError::UserNotFound)?;
+        if other.id == user_a { return Err(RepoError::CannotDmSelf.into()); }
+        // find existing 2-person DM
+        let row = sqlx::query(
+            "SELECT d.id
+             FROM dm_channels d
+             JOIN dm_members m1 ON m1.dm_channel_id = d.id AND m1.user_id = $1
+             JOIN dm_members m2 ON m2.dm_channel_id = d.id AND m2.user_id = $2
+             WHERE (SELECT COUNT(*) FROM dm_members m WHERE m.dm_channel_id = d.id) = 2
+             LIMIT 1",
+        ).bind(user_a).bind(other.id).fetch_optional(&self.pool).await?;
+        let dm_id: Uuid = if let Some(row) = row {
+            row.get("id")
+        } else {
+            let mut tx = self.pool.begin().await?;
+            let id = Uuid::new_v4();
+            sqlx::query("INSERT INTO dm_channels (id) VALUES ($1)").bind(id).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO dm_members (dm_channel_id, user_id) VALUES ($1,$2)").bind(id).bind(user_a).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO dm_members (dm_channel_id, user_id) VALUES ($1,$2)").bind(id).bind(other.id).execute(&mut *tx).await?;
+            tx.commit().await?;
+            id
+        };
+        self.get_dm_channel(dm_id).await
+    }
+
+    async fn list_dms(&self, user_id: Uuid) -> anyhow::Result<Vec<DmChannel>> {
+        let rows = sqlx::query(
+            "SELECT dm_channel_id FROM dm_members WHERE user_id = $1",
+        ).bind(user_id).fetch_all(&self.pool).await?;
+        let mut out = Vec::new();
+        for row in rows {
+            let dm_id: Uuid = row.get("dm_channel_id");
+            out.push(self.get_dm_channel(dm_id).await?);
+        }
+        out.sort_by(|a, b| b.last_message_at.cmp(&a.last_message_at).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    async fn dm_member_ids(&self, dm_id: Uuid) -> anyhow::Result<Vec<Uuid>> {
+        let rows = sqlx::query("SELECT user_id FROM dm_members WHERE dm_channel_id = $1")
+            .bind(dm_id).fetch_all(&self.pool).await?;
+        if rows.is_empty() { return Err(RepoError::DmNotFound.into()); }
+        Ok(rows.into_iter().map(|r| r.get::<Uuid,_>("user_id")).collect())
+    }
+
+    async fn insert_dm_message(&self, dm_id: Uuid, author_id: Uuid, content: String) -> anyhow::Result<Message> {
+        let members = self.dm_member_ids(dm_id).await?;
+        if !members.contains(&author_id) { return Err(RepoError::NotADmMember.into()); }
+        let row = sqlx::query(
+            "WITH inserted AS (
+                INSERT INTO messages (id, channel_id, dm_channel_id, thread_id, author_id, content)
+                VALUES ($1, NULL, $2, NULL, $3, $4)
+                RETURNING id, channel_id, dm_channel_id, thread_id, author_id, content, created_at
+             )
+             SELECT inserted.id, inserted.channel_id, inserted.dm_channel_id, inserted.thread_id, inserted.author_id,
+                    users.username AS author_name, inserted.content, inserted.created_at
+             FROM inserted JOIN users ON users.id = inserted.author_id",
+        ).bind(Uuid::new_v4()).bind(dm_id).bind(author_id).bind(&content)
+        .fetch_one(&self.pool).await?;
+        Ok(map_message(&row))
+    }
+
+    async fn list_dm_messages(&self, dm_id: Uuid, limit: i64, before: Option<DateTime<Utc>>, viewer_id: Uuid) -> anyhow::Result<Vec<Message>> {
+        // ensure exists
+        let _ = self.dm_member_ids(dm_id).await?;
+        let rows = sqlx::query(
+            "SELECT m.id, m.channel_id, m.dm_channel_id, m.thread_id, m.author_id, u.username AS author_name, m.content, m.created_at
+             FROM messages m JOIN users u ON u.id = m.author_id
+             WHERE m.dm_channel_id = $1 AND ($2::timestamptz IS NULL OR m.created_at < $2)
+             ORDER BY m.created_at DESC, m.id DESC LIMIT $3",
+        ).bind(dm_id).bind(before).bind(limit.max(0)).fetch_all(&self.pool).await?;
+        let mut messages: Vec<Message> = rows.iter().map(map_message).collect();
+        let ids: Vec<Uuid> = messages.iter().map(|m| m.id).collect();
+        let reactions = self.list_reactions(&ids, viewer_id).await?;
+        for m in &mut messages { if let Some(r) = reactions.get(&m.id) { m.reactions = r.clone(); } }
+        Ok(messages)
+    }
+
+    async fn create_thread(&self, parent_message_id: Uuid, channel_id: Uuid, name: String) -> anyhow::Result<Thread> {
+        // validate parent belongs to channel
+        let row = sqlx::query("SELECT id, channel_id FROM messages WHERE id=$1").bind(parent_message_id).fetch_optional(&self.pool).await?;
+        let Some(row) = row else { return Err(RepoError::MessageNotFound.into()); };
+        let msg_channel: Option<Uuid> = row.get::<Option<Uuid>, _>("channel_id");
+        if msg_channel != Some(channel_id) { return Err(RepoError::MessageNotFound.into()); }
+        // idempotent by parent
+        let existing = sqlx::query("SELECT id, parent_message_id, channel_id, name, created_at FROM threads WHERE parent_message_id=$1").bind(parent_message_id).fetch_optional(&self.pool).await?;
+        if let Some(r) = existing {
+            let id: Uuid = r.get("id");
+            return Ok(Thread { id, parent_message_id, channel_id, name: r.get("name"), message_count: self.count_thread_messages(id).await?, created_at: r.get("created_at") });
+        }
+        let id = Uuid::new_v4();
+        let created_at: chrono::DateTime<Utc> = sqlx::query_scalar(
+            "INSERT INTO threads (id, parent_message_id, channel_id, name) VALUES ($1,$2,$3,$4) RETURNING created_at",
+        )
+        .bind(id).bind(parent_message_id).bind(channel_id).bind(&name).fetch_one(&self.pool).await?;
+        Ok(Thread { id, parent_message_id, channel_id, name, message_count: 0, created_at })
+    }
+
+    async fn list_threads(&self, channel_id: Uuid) -> anyhow::Result<Vec<Thread>> {
+        let rows = sqlx::query(
+            "SELECT t.id, t.parent_message_id, t.channel_id, t.name, t.created_at, COUNT(m.id)::bigint as message_count
+             FROM threads t LEFT JOIN messages m ON m.thread_id = t.id
+             WHERE t.channel_id = $1
+             GROUP BY t.id, t.parent_message_id, t.channel_id, t.name, t.created_at
+             ORDER BY t.created_at ASC, t.id ASC",
+        ).bind(channel_id).fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|r| Thread { id: r.get("id"), parent_message_id: r.get("parent_message_id"), channel_id: r.get("channel_id"), name: r.get("name"), message_count: r.get("message_count"), created_at: r.get("created_at") }).collect())
+    }
+
+    async fn get_thread(&self, thread_id: Uuid) -> anyhow::Result<Option<Thread>> {
+        let row = sqlx::query("SELECT id, parent_message_id, channel_id, name, created_at FROM threads WHERE id=$1").bind(thread_id).fetch_optional(&self.pool).await?;
+        let Some(r) = row else { return Ok(None); };
+        let id: Uuid = r.get("id");
+        Ok(Some(Thread { id, parent_message_id: r.get("parent_message_id"), channel_id: r.get("channel_id"), name: r.get("name"), message_count: self.count_thread_messages(id).await?, created_at: r.get("created_at") }))
+    }
+
+    async fn insert_thread_message(&self, thread_id: Uuid, author_id: Uuid, content: String) -> anyhow::Result<Message> {
+        let thread = self.get_thread(thread_id).await?.ok_or(RepoError::ThreadNotFound)?;
+        let row = sqlx::query(
+            "WITH inserted AS (
+                INSERT INTO messages (id, channel_id, dm_channel_id, thread_id, author_id, content)
+                VALUES ($1, $2, NULL, $3, $4, $5)
+                RETURNING id, channel_id, dm_channel_id, thread_id, author_id, content, created_at
+             )
+             SELECT inserted.id, inserted.channel_id, inserted.dm_channel_id, inserted.thread_id, inserted.author_id,
+                    users.username AS author_name, inserted.content, inserted.created_at
+             FROM inserted JOIN users ON users.id = inserted.author_id",
+        ).bind(Uuid::new_v4()).bind(thread.channel_id).bind(thread_id).bind(author_id).bind(&content)
+        .fetch_one(&self.pool).await?;
+        Ok(map_message(&row))
+    }
+
+    async fn list_thread_messages(&self, thread_id: Uuid, limit: i64, before: Option<DateTime<Utc>>, viewer_id: Uuid) -> anyhow::Result<Vec<Message>> {
+        // ensure exists
+        let _ = self.get_thread(thread_id).await?.ok_or(RepoError::ThreadNotFound)?;
+        let rows = sqlx::query(
+            "SELECT m.id, m.channel_id, m.dm_channel_id, m.thread_id, m.author_id, u.username AS author_name, m.content, m.created_at
+             FROM messages m JOIN users u ON u.id = m.author_id
+             WHERE m.thread_id = $1 AND ($2::timestamptz IS NULL OR m.created_at < $2)
+             ORDER BY m.created_at DESC, m.id DESC LIMIT $3",
+        ).bind(thread_id).bind(before).bind(limit.max(0)).fetch_all(&self.pool).await?;
+        let mut messages: Vec<Message> = rows.iter().map(map_message).collect();
+        let ids: Vec<Uuid> = messages.iter().map(|m| m.id).collect();
+        let reactions = self.list_reactions(&ids, viewer_id).await?;
+        for m in &mut messages { if let Some(r) = reactions.get(&m.id) { m.reactions = r.clone(); } }
+        Ok(messages)
+    }
+
+    async fn create_notification(&self, user_id: Uuid, kind: &str, payload: serde_json::Value) -> anyhow::Result<Notification> {
+        let row = sqlx::query(
+            "INSERT INTO notifications (id, user_id, kind, payload) VALUES ($1,$2,$3,$4)
+             RETURNING id, kind, payload, created_at, read_at",
+        ).bind(Uuid::new_v4()).bind(user_id).bind(kind).bind(&payload).fetch_one(&self.pool).await
+        .map_err(|err| if is_sqlstate(&err, "23503") { anyhow::Error::new(RepoError::UserNotFound) } else { anyhow::Error::from(err) })?;
+        Ok(Notification { id: row.get("id"), kind: row.get("kind"), payload: row.get("payload"), created_at: row.get("created_at"), read: row.try_get::<DateTime<Utc>,_>("read_at").is_ok() })
+    }
+
+    async fn list_notifications(&self, user_id: Uuid, limit: i64) -> anyhow::Result<Vec<Notification>> {
+        let rows = sqlx::query(
+            "SELECT id, kind, payload, created_at, read_at FROM notifications WHERE user_id=$1 ORDER BY created_at DESC, id DESC LIMIT $2",
+        ).bind(user_id).bind(limit.max(0)).fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|r| Notification { id: r.get("id"), kind: r.get("kind"), payload: r.get("payload"), created_at: r.get("created_at"), read: r.try_get::<DateTime<Utc>,_>("read_at").is_ok() }).collect())
+    }
+
+    async fn mark_notifications_read(&self, user_id: Uuid, ids: Option<Vec<Uuid>>) -> anyhow::Result<()> {
+        match ids {
+            Some(ids) if !ids.is_empty() => {
+                sqlx::query("UPDATE notifications SET read_at = now() WHERE user_id=$1 AND id = ANY($2) AND read_at IS NULL")
+                    .bind(user_id).bind(&ids).execute(&self.pool).await?;
+            }
+            Some(_) => {}
+            None => {
+                sqlx::query("UPDATE notifications SET read_at = now() WHERE user_id=$1 AND read_at IS NULL")
+                    .bind(user_id).execute(&self.pool).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn set_last_read(&self, user_id: Uuid, channel_id: Uuid, message_id: Uuid) -> anyhow::Result<()> {
+        let msg = self.get_message(message_id).await?.ok_or(RepoError::MessageNotFound)?;
+        if msg.channel_id != Some(channel_id) { return Err(RepoError::MessageNotFound.into()); }
+        sqlx::query(
+            "INSERT INTO read_states (user_id, channel_id, last_read_message_id, updated_at)
+             VALUES ($1,$2,$3,now())
+             ON CONFLICT (user_id, channel_id) DO UPDATE SET last_read_message_id=EXCLUDED.last_read_message_id, updated_at=now()",
+        ).bind(user_id).bind(channel_id).bind(message_id).execute(&self.pool).await
+        .map_err(|err| if is_sqlstate(&err, "23503") { anyhow::Error::new(RepoError::ChannelNotFound) } else { anyhow::Error::from(err) })?;
+        Ok(())
+    }
+
+    async fn list_read_states(&self, user_id: Uuid) -> anyhow::Result<Vec<ReadState>> {
+        let rows = sqlx::query("SELECT channel_id, last_read_message_id FROM read_states WHERE user_id=$1")
+            .bind(user_id).fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|r| ReadState { channel_id: r.get("channel_id"), last_read_message_id: r.get("last_read_message_id") }).collect())
+    }
+
+    async fn search_messages(&self, user_id: Uuid, q: &str, limit: i64, channel_id: Option<Uuid>) -> anyhow::Result<Vec<SearchHit>> {
+        let escaped = q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let pattern = format!("%{}%", escaped);
+        let rows = sqlx::query(
+            "SELECT m.id, m.channel_id, m.dm_channel_id, m.thread_id, m.author_id, u.username AS author_name, m.content, m.created_at,
+                    COALESCE(c.name, 'DM') as channel_name
+             FROM messages m
+             JOIN users u ON u.id = m.author_id
+             LEFT JOIN channels c ON c.id = m.channel_id
+             WHERE LOWER(m.content) LIKE LOWER($1) ESCAPE '\'
+               AND (
+                    (m.channel_id IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM channels c2 JOIN guild_members gm ON gm.guild_id = c2.guild_id
+                        WHERE c2.id = m.channel_id AND gm.user_id = $2
+                    ))
+                    OR
+                    (m.thread_id IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM threads t JOIN channels c3 ON c3.id = t.channel_id
+                        JOIN guild_members gm ON gm.guild_id = c3.guild_id
+                        WHERE t.id = m.thread_id AND gm.user_id = $2
+                    ))
+                    OR
+                    (m.dm_channel_id IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM dm_members dm WHERE dm.dm_channel_id = m.dm_channel_id AND dm.user_id = $2
+                    ))
+               )
+               AND ($3::uuid IS NULL OR COALESCE(c.id, (SELECT t.channel_id FROM threads t WHERE t.id = m.thread_id)) = $3)
+             ORDER BY m.created_at DESC, m.id DESC
+             LIMIT $4",
+        ).bind(&pattern).bind(user_id).bind(channel_id).bind(limit.max(0)).fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|r| SearchHit { message: map_message(&r), channel_name: r.get("channel_name") }).collect())
+    }
+
+    async fn find_user_by_username_public(&self, username: &str) -> anyhow::Result<Option<User>> {
+        let row = sqlx::query("SELECT id, username, display_name, created_at FROM users WHERE username=$1")
+            .bind(username).fetch_optional(&self.pool).await?;
+        Ok(row.as_ref().map(map_user))
+    }
+
+    async fn list_guild_member_ids(&self, guild_id: Uuid) -> anyhow::Result<Vec<Uuid>> {
+        let rows = sqlx::query("SELECT user_id FROM guild_members WHERE guild_id=$1").bind(guild_id).fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|r| r.get::<Uuid,_>("user_id")).collect())
+    }
+
+    async fn channel_guild_id(&self, channel_id: Uuid) -> anyhow::Result<Option<Uuid>> {
+        let row = sqlx::query("SELECT guild_id FROM channels WHERE id=$1").bind(channel_id).fetch_optional(&self.pool).await?;
+        Ok(row.map(|r| r.get::<Uuid,_>("guild_id")))
     }
 
     fn backend_name(&self) -> &'static str {
         "postgres"
+    }
+}
+
+impl PgRepo {
+    async fn get_dm_channel(&self, dm_id: Uuid) -> anyhow::Result<DmChannel> {
+        let member_rows = sqlx::query(
+            "SELECT u.id, u.username, u.display_name, u.created_at
+             FROM dm_members dm JOIN users u ON u.id = dm.user_id
+             WHERE dm.dm_channel_id = $1 ORDER BY u.username ASC",
+        ).bind(dm_id).fetch_all(&self.pool).await?;
+        if member_rows.is_empty() { return Err(RepoError::DmNotFound.into()); }
+        let members: Vec<User> = member_rows.iter().map(map_user).collect();
+        let last: Option<(DateTime<Utc>,)> = sqlx::query_as(
+            "SELECT created_at FROM messages WHERE dm_channel_id=$1 ORDER BY created_at DESC LIMIT 1",
+        ).bind(dm_id).fetch_optional(&self.pool).await?;
+        Ok(DmChannel { id: dm_id, members, last_message_at: last.map(|t| t.0) })
+    }
+
+    async fn count_thread_messages(&self, thread_id: Uuid) -> anyhow::Result<i64> {
+        let row: (i64,) = sqlx::query_as("SELECT COUNT(*)::bigint FROM messages WHERE thread_id=$1")
+            .bind(thread_id).fetch_one(&self.pool).await?;
+        Ok(row.0)
     }
 }
