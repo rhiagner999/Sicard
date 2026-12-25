@@ -66,12 +66,16 @@ export const api = {
       body: JSON.stringify({ content }),
     }),
 
-  /** LiveKit join token; the server answers 501 until media is configured. */
+  /** Joins a voice channel: records presence and returns a LiveKit url + token. */
   voiceToken: (channelId: string) =>
     request<{ url: string; token: string; room: string }>(
-      `/api/v1/channels/${channelId}/voice/token`,
+      `/api/v1/channels/${channelId}/voice/join`,
       { method: "POST" },
     ),
+
+  /** Leaves a voice channel (clears server-side presence). */
+  voiceLeave: (channelId: string) =>
+    request<null>(`/api/v1/channels/${channelId}/voice/leave`, { method: "POST" }),
 };
 
 export const apiBaseUrl = BASE;

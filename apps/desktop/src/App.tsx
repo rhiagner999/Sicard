@@ -1,10 +1,22 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChannelSidebar } from "./components/ChannelSidebar";
 import { ChatPane } from "./components/ChatPane";
+import { DmSidebar } from "./components/DmSidebar";
 import { MemberList } from "./components/MemberList";
 import { ServerRail } from "./components/ServerRail";
+import { VoiceStage } from "./components/VoiceStage";
 import { channels, members, messages as seedMessages, servers, voiceChannels } from "./data/mock";
+import { api } from "./lib/api";
+import {
+  connectVoice,
+  disconnectVoice,
+  onRosterChange,
+  setMicrophone,
+  type VoiceParticipant,
+  type VoiceStatus,
+} from "./lib/voice";
 import type { Message } from "./types";
+import type { Room } from "livekit-client";
 
 const TOPICS: Record<string, string> = {
   general: "Discussing design system updates and Sicard desktop features",
@@ -13,15 +25,112 @@ const TOPICS: Record<string, string> = {
   announcements: "Product news",
 };
 
+type View = "guild" | "dm";
+
+/** Deep links: ?view=dm opens direct messages, ?voice=<channel id> opens a voice channel. */
+function initialView(): View {
+  if (typeof window === "undefined") return "guild";
+  return new URLSearchParams(window.location.search).get("view") === "dm" ? "dm" : "guild";
+}
+
+function initialVoiceChannel(): string | null {
+  if (typeof window === "undefined") return null;
+  return new URLSearchParams(window.location.search).get("voice");
+}
+
 export default function App() {
-  const [activeServer, setActiveServer] = useState("sicard");
+  const [view, setView] = useState<View>(initialView);
   const [activeChannel, setActiveChannel] = useState("general");
+  const [activeDm, setActiveDm] = useState<string | null>(members[0]?.id ?? null);
   const [messages, setMessages] = useState<Message[]>(seedMessages);
+
+  const [voiceChannel, setVoiceChannel] = useState<string | null>(initialVoiceChannel);
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>("idle");
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceParticipants, setVoiceParticipants] = useState<VoiceParticipant[]>([]);
+  const [muted, setMuted] = useState(false);
+  const [deafened, setDeafened] = useState(false);
+  const roomRef = useRef<Room | null>(null);
+  const unsubscribeRef = useRef<(() => void) | null>(null);
 
   const channelName = useMemo(
     () => channels.find((channel) => channel.id === activeChannel)?.name ?? activeChannel,
     [activeChannel],
   );
+
+  const voiceChannelName = useMemo(
+    () => voiceChannels.find((channel) => channel.id === voiceChannel)?.name ?? "Voice",
+    [voiceChannel],
+  );
+
+  const dmPartner = useMemo(
+    () => members.find((member) => member.id === activeDm) ?? null,
+    [activeDm],
+  );
+
+  const stopVoice = useCallback(async () => {
+    unsubscribeRef.current?.();
+    unsubscribeRef.current = null;
+    if (roomRef.current) {
+      await disconnectVoice(roomRef.current);
+      roomRef.current = null;
+    }
+    setVoiceParticipants([]);
+    setVoiceStatus("idle");
+  }, []);
+
+  const joinVoice = useCallback(async () => {
+    if (!voiceChannel) return;
+    setVoiceStatus("connecting");
+    setVoiceError(null);
+    try {
+      const session = await connectVoice(voiceChannel);
+      roomRef.current = session.room;
+      unsubscribeRef.current = onRosterChange(session.room, setVoiceParticipants);
+      setVoiceParticipants(
+        session.room.localParticipant
+          ? [{ id: session.room.localParticipant.identity, name: "alex_dev", muted: false, speaking: false, local: true }]
+          : [],
+      );
+      setVoiceStatus("connected");
+    } catch (error) {
+      setVoiceStatus("error");
+      setVoiceError(error instanceof Error ? error.message : "could not reach the voice server");
+    }
+  }, [voiceChannel]);
+
+  const leaveVoice = useCallback(async () => {
+    const channel = voiceChannel;
+    await stopVoice();
+    if (channel) {
+      try {
+        await api.voiceLeave(channel);
+      } catch {
+        // leaving is best-effort; the server clears presence on its own timeout
+      }
+    }
+    setVoiceChannel(null);
+  }, [stopVoice, voiceChannel]);
+
+  async function toggleMute() {
+    const room = roomRef.current;
+    const next = !muted;
+    setMuted(next);
+    if (room) {
+      try {
+        await setMicrophone(room, !next);
+      } catch {
+        // microphone permission can be denied; keep the UI state honest
+        setMuted(!next);
+      }
+    }
+  }
+
+  function toggleDeafen() {
+    setDeafened((current) => !current);
+  }
+
+  useEffect(() => () => void stopVoice(), [stopVoice]);
 
   function send(content: string) {
     setMessages((current) => [
@@ -38,20 +147,64 @@ export default function App() {
 
   return (
     <div className="app">
-      <ServerRail servers={servers} onSelect={setActiveServer} />
-      <ChannelSidebar
-        workspace={activeServer === "sicard" ? "Sicard Workspace" : "Sicard Workspace"}
-        channels={channels}
-        voiceChannels={voiceChannels}
-        activeChannel={activeChannel}
-        onSelect={setActiveChannel}
+      <ServerRail
+        servers={servers}
+        onSelect={() => {
+          setView("guild");
+          setVoiceChannel(null);
+        }}
+        onOpenDms={() => setView("dm")}
+        dmsActive={view === "dm"}
       />
-      <ChatPane
-        channelName={channelName}
-        topic={TOPICS[activeChannel] ?? "Channel"}
-        messages={messages}
-        onSend={send}
-      />
+      {view === "guild" ? (
+        <ChannelSidebar
+          workspace="Sicard Workspace"
+          channels={channels}
+          voiceChannels={voiceChannels}
+          activeChannel={voiceChannel ? "" : activeChannel}
+          activeVoiceChannel={voiceChannel}
+          onSelect={(id) => {
+            setVoiceChannel(null);
+            setActiveChannel(id);
+          }}
+          onSelectVoice={(id) => {
+            setVoiceChannel(id);
+            setVoiceStatus("idle");
+            setVoiceParticipants([]);
+          }}
+        />
+      ) : (
+        <DmSidebar friends={members.filter((member) => member.status === "online")} activeDm={activeDm} onSelect={setActiveDm} />
+      )}
+      {voiceChannel ? (
+        <VoiceStage
+          channelName={voiceChannelName}
+          status={voiceStatus}
+          participants={voiceParticipants}
+          muted={muted}
+          deafened={deafened}
+          error={voiceError}
+          onJoin={joinVoice}
+          onLeave={leaveVoice}
+          onToggleMute={toggleMute}
+          onToggleDeafen={toggleDeafen}
+        />
+      ) : view === "dm" ? (
+        <ChatPane
+          channelName={dmPartner ? dmPartner.name : "Direct message"}
+          topic="Direct message"
+          messages={messages.slice(-3)}
+          onSend={send}
+          direct
+        />
+      ) : (
+        <ChatPane
+          channelName={channelName}
+          topic={TOPICS[activeChannel] ?? "Channel"}
+          messages={messages}
+          onSend={send}
+        />
+      )}
       <MemberList members={members} />
     </div>
   );

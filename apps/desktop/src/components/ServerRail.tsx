@@ -4,11 +4,21 @@ import { Icon } from "./Icon";
 interface Props {
   servers: Server[];
   onSelect: (id: string) => void;
+  onOpenDms: () => void;
+  dmsActive: boolean;
 }
 
-export function ServerRail({ servers, onSelect }: Props) {
+export function ServerRail({ servers, onSelect, onOpenDms, dmsActive }: Props) {
   return (
     <nav className="rail" aria-label="Servers">
+      <button
+        type="button"
+        className={`rail__item rail__item--dms${dmsActive ? " rail__item--active" : ""}`}
+        onClick={onOpenDms}
+        aria-label="Direct messages"
+      >
+        <Icon name="members" size={20} />
+      </button>
       {servers.map((server) => (
         <button
           key={server.id}

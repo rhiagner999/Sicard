@@ -6,10 +6,20 @@ interface Props {
   channels: Channel[];
   voiceChannels: Channel[];
   activeChannel: string;
+  activeVoiceChannel?: string | null;
   onSelect: (id: string) => void;
+  onSelectVoice?: (id: string) => void;
 }
 
-export function ChannelSidebar({ workspace, channels, voiceChannels, activeChannel, onSelect }: Props) {
+export function ChannelSidebar({
+  workspace,
+  channels,
+  voiceChannels,
+  activeChannel,
+  activeVoiceChannel,
+  onSelect,
+  onSelectVoice,
+}: Props) {
   return (
     <aside className="sidebar">
       <header className="sidebar__header">
@@ -51,7 +61,12 @@ export function ChannelSidebar({ workspace, channels, voiceChannels, activeChann
             </button>
           </div>
           {voiceChannels.map((channel) => (
-            <button key={channel.id} type="button" className="sidebar__channel">
+            <button
+              key={channel.id}
+              type="button"
+              className={`sidebar__channel${channel.id === activeVoiceChannel ? " sidebar__channel--active" : ""}`}
+              onClick={() => onSelectVoice?.(channel.id)}
+            >
               <Icon name="speaker" size={15} />
               <span>{channel.name}</span>
             </button>

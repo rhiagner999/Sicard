@@ -7,9 +7,11 @@ interface Props {
   topic: string;
   messages: Message[];
   onSend: (content: string) => void;
+  /** Direct messages address a person instead of a channel. */
+  direct?: boolean;
 }
 
-export function ChatPane({ channelName, topic, messages, onSend }: Props) {
+export function ChatPane({ channelName, topic, messages, onSend, direct = false }: Props) {
   const [draft, setDraft] = useState("");
 
   function submit() {
@@ -24,7 +26,7 @@ export function ChatPane({ channelName, topic, messages, onSend }: Props) {
       <header className="chat__header">
         <div>
           <h1 className="chat__title">
-            <Icon name="hash" size={20} />
+            {direct ? "@" : <Icon name="hash" size={20} />}
             {channelName}
           </h1>
           <p className="chat__topic">{topic}</p>
@@ -104,8 +106,8 @@ export function ChatPane({ channelName, topic, messages, onSend }: Props) {
             className="composer__input"
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
-            placeholder={`Message #${channelName}`}
-            aria-label={`Message #${channelName}`}
+            placeholder={`Message ${direct ? "@" : "#"}${channelName}`}
+            aria-label={`Message ${direct ? "@" : "#"}${channelName}`}
           />
           <button type="button" className="composer__tool" aria-label="GIF">
             <Icon name="gif" size={18} />
