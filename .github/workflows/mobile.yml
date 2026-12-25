@@ -84,7 +84,7 @@ jobs:
         working-directory: apps/desktop
 
       - name: Build for simulator (no signing)
-        run: npm run tauri ios build -- --debug --no-sign --target x86_64-sim
+        run: npm run tauri ios build -- --debug --no-sign --target x86_64
         working-directory: apps/desktop
 
       - uses: actions/upload-artifact@v4
