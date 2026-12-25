@@ -1,0 +1,35 @@
+# Local infrastructure for Sicard.
+#   docker compose up -d
+# Postgres is the app database. LiveKit is the media server (voice/video);
+# the app only needs LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET to talk to it.
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sicard
+      POSTGRES_PASSWORD: sicard
+      POSTGRES_DB: sicard
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sicard"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  livekit:
+    image: livekit/livekit-server:latest
+    restart: unless-stopped
+    command: --dev --bind 0.0.0.0
+    ports:
+      - "7880:7880"      # HTTP / WebSocket
+      - "7881:7881"      # RTC over TCP
+      - "7882:7882/udp"  # RTC over UDP
+    environment:
+      LIVEKIT_KEYS: "devkey: secret"
+
+volumes:
+  pgdata:

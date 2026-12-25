@@ -1,0 +1,15 @@
+{
+  "name": "sicard",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Sicard - cross-platform chat app (Tauri desktop + Android/iOS, Rust/Axum server)",
+  "scripts": {
+    "install:app": "npm --prefix apps/desktop install",
+    "dev": "npm --prefix apps/desktop run dev",
+    "build": "npm --prefix apps/desktop run build",
+    "tauri": "npm --prefix apps/desktop run tauri",
+    "server": "cargo run -p sicard-server",
+    "test": "cargo test --workspace",
+    "check": "cargo test --workspace && npm --prefix apps/desktop run build"
+  }
+}
