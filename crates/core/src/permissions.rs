@@ -70,6 +70,11 @@ impl Permissions {
         Self(self.0 | other.0)
     }
 
+    /// Returns `self` with every bit present in `other` cleared.
+    pub fn remove(self, other: Permissions) -> Self {
+        Self(self.0 & !other.0)
+    }
+
     /// Returns true if the administrator bit is set.
     pub fn is_administrator(self) -> bool {
         self.0 & Self::ADMINISTRATOR.0 != 0
@@ -191,6 +196,25 @@ mod tests {
         let admin = Permissions::ADMINISTRATOR;
         assert!(admin.contains(Permissions::MANAGE_GUILD));
         assert!(admin.contains(Permissions::BAN_MEMBERS));
+    }
+
+    #[test]
+    fn remove_clears_bits() {
+        let p = Permissions::VIEW_CHANNEL
+            | Permissions::SEND_MESSAGES
+            | Permissions::MANAGE_MESSAGES;
+        let removed = p.remove(Permissions::SEND_MESSAGES | Permissions::MANAGE_GUILD);
+        assert!(removed.contains(Permissions::VIEW_CHANNEL));
+        assert!(removed.contains(Permissions::MANAGE_MESSAGES));
+        assert!(!removed.contains(Permissions::SEND_MESSAGES));
+        assert!(!removed.contains(Permissions::MANAGE_GUILD));
+
+        // Removing a bit that wasn't set is a no-op.
+        assert_eq!(removed.remove(Permissions::CONNECT), removed);
+        // Removing from empty is a no-op.
+        assert_eq!(Permissions::from_bits(0).remove(Permissions::SEND_MESSAGES), Permissions::from_bits(0));
+        // Removing everything yields empty.
+        assert_eq!(p.remove(p), Permissions::from_bits(0));
     }
 
     #[test]

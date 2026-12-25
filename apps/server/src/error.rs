@@ -58,12 +58,17 @@ pub fn api_error_from_repo(err: anyhow::Error) -> ApiError {
         | Some(RepoError::MessageNotFound)
         | Some(RepoError::DmNotFound)
         | Some(RepoError::ThreadNotFound)
-        | Some(RepoError::FriendRequestNotFound) => ApiError::NotFound,
+        | Some(RepoError::FriendRequestNotFound)
+        | Some(RepoError::OverwriteNotFound)
+        | Some(RepoError::VoiceStateNotFound) => ApiError::NotFound,
         Some(RepoError::NotAMember) => {
             ApiError::Forbidden("you are not a member of this guild".to_owned())
         }
         Some(RepoError::NotADmMember) => {
             ApiError::Forbidden("you are not a member of this DM".to_owned())
+        }
+        Some(RepoError::HierarchyViolation) => {
+            ApiError::Forbidden("role hierarchy violation".to_owned())
         }
         Some(RepoError::CannotFriendSelf) | Some(RepoError::CannotDmSelf) => {
             ApiError::BadRequest(err.to_string())

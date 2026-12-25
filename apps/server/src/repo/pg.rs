@@ -4,8 +4,8 @@ use anyhow::{bail, Context};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sicard_core::{
-    Attachment, Channel, ChannelKind, DmChannel, Friend, FriendStatus, Guild, Message, Notification,
-    Permissions, ReadState, Role, SearchHit, Thread, User,
+    Attachment, Channel, ChannelKind, ChannelOverwrite, DmChannel, Friend, FriendStatus, Guild,
+    Message, Notification, Permissions, Reaction, ReadState, Role, SearchHit, Thread, User, VoiceState,
 };
 use sqlx::{postgres::PgRow, PgPool, Row};
 use uuid::Uuid;
@@ -30,6 +30,7 @@ impl PgRepo {
             include_str!("../../migrations/0002_permissions.sql"),
             include_str!("../../migrations/0003_developer_platform.sql"),
             include_str!("../../migrations/0004_social.sql"),
+            include_str!("../../migrations/0005_voice_and_hierarchy.sql"),
         ] {
             sqlx::raw_sql(sql)
                 .execute(&pool)
@@ -101,6 +102,30 @@ fn map_role(row: &PgRow) -> Role {
         position: row.get::<i32, _>("position"),
         permissions: Permissions::from_bits(perms_raw as u64),
         is_default: row.get::<bool, _>("is_default"),
+    }
+}
+
+fn map_overwrite(row: &PgRow) -> ChannelOverwrite {
+    let allow: i64 = row.get("allow");
+    let deny: i64 = row.get("deny");
+    ChannelOverwrite {
+        id: row.get::<Uuid, _>("id"),
+        channel_id: row.get::<Uuid, _>("channel_id"),
+        role_id: row.try_get::<Uuid, _>("role_id").ok(),
+        user_id: row.try_get::<Uuid, _>("user_id").ok(),
+        allow: Permissions::from_bits(allow as u64),
+        deny: Permissions::from_bits(deny as u64),
+    }
+}
+
+fn map_voice_state(row: &PgRow) -> VoiceState {
+    VoiceState {
+        user_id: row.get::<Uuid, _>("user_id"),
+        username: row.get::<String, _>("username"),
+        channel_id: row.get::<Uuid, _>("channel_id"),
+        muted: row.get::<bool, _>("muted"),
+        deafened: row.get::<bool, _>("deafened"),
+        joined_at: row.get::<DateTime<Utc>, _>("joined_at"),
     }
 }
 
@@ -1006,6 +1031,332 @@ impl Repo for PgRepo {
     async fn channel_guild_id(&self, channel_id: Uuid) -> anyhow::Result<Option<Uuid>> {
         let row = sqlx::query("SELECT guild_id FROM channels WHERE id=$1").bind(channel_id).fetch_optional(&self.pool).await?;
         Ok(row.map(|r| r.get::<Uuid,_>("guild_id")))
+    }
+
+    async fn list_overwrites(&self, channel_id: Uuid) -> anyhow::Result<Vec<ChannelOverwrite>> {
+        let exists: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM channels WHERE id=$1")
+            .bind(channel_id).fetch_optional(&self.pool).await?;
+        if exists.is_none() {
+            return Err(RepoError::ChannelNotFound.into());
+        }
+        let rows = sqlx::query(
+            "SELECT id, channel_id, role_id, user_id, allow, deny
+             FROM channel_overwrites WHERE channel_id = $1
+             ORDER BY (role_id IS NULL), role_id, user_id, id",
+        )
+        .bind(channel_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(map_overwrite).collect())
+    }
+
+    async fn upsert_overwrite(
+        &self,
+        channel_id: Uuid,
+        role_id: Option<Uuid>,
+        user_id: Option<Uuid>,
+        allow: Permissions,
+        deny: Permissions,
+    ) -> anyhow::Result<ChannelOverwrite> {
+        let ch_row = sqlx::query("SELECT id, guild_id FROM channels WHERE id=$1")
+            .bind(channel_id).fetch_optional(&self.pool).await?;
+        let Some(ch_row) = ch_row else { return Err(RepoError::ChannelNotFound.into()); };
+        let guild_id: Uuid = ch_row.get("guild_id");
+
+        if role_id.is_none() && user_id.is_none() {
+            return Err(anyhow::anyhow!("overwrite must target a role or a user"));
+        }
+        if let Some(rid) = role_id {
+            let role_row = sqlx::query("SELECT guild_id FROM roles WHERE id=$1")
+                .bind(rid).fetch_optional(&self.pool).await?;
+            let Some(role_row) = role_row else { return Err(RepoError::RoleNotFound.into()); };
+            let rg: Uuid = role_row.get("guild_id");
+            if rg != guild_id { return Err(RepoError::RoleNotFound.into()); }
+        }
+        if let Some(uid) = user_id {
+            let u: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE id=$1")
+                .bind(uid).fetch_optional(&self.pool).await?;
+            if u.is_none() { return Err(RepoError::UserNotFound.into()); }
+        }
+
+        let row = if let Some(rid) = role_id {
+            sqlx::query(
+                "INSERT INTO channel_overwrites (id, channel_id, role_id, user_id, allow, deny)
+                 VALUES ($1, $2, $3, NULL, $4, $5)
+                 ON CONFLICT (channel_id, role_id) WHERE role_id IS NOT NULL
+                 DO UPDATE SET allow = EXCLUDED.allow, deny = EXCLUDED.deny
+                 RETURNING id, channel_id, role_id, user_id, allow, deny",
+            )
+            .bind(Uuid::new_v4())
+            .bind(channel_id)
+            .bind(rid)
+            .bind(allow.bits() as i64)
+            .bind(deny.bits() as i64)
+            .fetch_one(&self.pool)
+            .await?
+        } else {
+            let uid = user_id.ok_or_else(|| anyhow::anyhow!("overwrite must target a role or a user"))?;
+            sqlx::query(
+                "INSERT INTO channel_overwrites (id, channel_id, role_id, user_id, allow, deny)
+                 VALUES ($1, $2, NULL, $3, $4, $5)
+                 ON CONFLICT (channel_id, user_id) WHERE user_id IS NOT NULL
+                 DO UPDATE SET allow = EXCLUDED.allow, deny = EXCLUDED.deny
+                 RETURNING id, channel_id, role_id, user_id, allow, deny",
+            )
+            .bind(Uuid::new_v4())
+            .bind(channel_id)
+            .bind(uid)
+            .bind(allow.bits() as i64)
+            .bind(deny.bits() as i64)
+            .fetch_one(&self.pool)
+            .await?
+        };
+        Ok(map_overwrite(&row))
+    }
+
+    async fn delete_overwrite(&self, channel_id: Uuid, overwrite_id: Uuid) -> anyhow::Result<()> {
+        let res = sqlx::query(
+            "DELETE FROM channel_overwrites WHERE id = $1 AND channel_id = $2",
+        )
+        .bind(overwrite_id)
+        .bind(channel_id)
+        .execute(&self.pool)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Err(RepoError::OverwriteNotFound.into());
+        }
+        Ok(())
+    }
+
+    async fn member_role_ids(&self, guild_id: Uuid, user_id: Uuid) -> anyhow::Result<Vec<Uuid>> {
+        if !self.is_member(guild_id, user_id).await? {
+            return Err(RepoError::NotAMember.into());
+        }
+        let rows = sqlx::query(
+            "SELECT mr.role_id, r.is_default
+             FROM member_roles mr
+             JOIN roles r ON r.id = mr.role_id
+             WHERE mr.guild_id = $1 AND mr.user_id = $2
+             ORDER BY r.is_default DESC, mr.role_id ASC",
+        )
+        .bind(guild_id)
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(|r| r.get::<Uuid, _>("role_id")).collect())
+    }
+
+    async fn channel_permissions(&self, channel_id: Uuid, user_id: Uuid) -> anyhow::Result<Permissions> {
+        let channel = self.get_channel(channel_id).await?.ok_or(RepoError::ChannelNotFound)?;
+        if !self.is_member(channel.guild_id, user_id).await? {
+            return Err(RepoError::NotAMember.into());
+        }
+        let role_ids = self.member_role_ids(channel.guild_id, user_id).await?;
+        // Base permissions from roles.
+        let rows: Vec<(i64,)> = sqlx::query_as(
+            "SELECT r.permissions FROM roles r
+             JOIN member_roles mr ON mr.role_id = r.id
+             WHERE mr.guild_id = $1 AND mr.user_id = $2",
+        )
+        .bind(channel.guild_id)
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut base = Permissions::from_bits(0);
+        for (bits,) in rows {
+            base = base.union(Permissions::from_bits(bits as u64));
+        }
+        let overwrites = self.list_overwrites(channel_id).await?;
+        Ok(crate::permissions::effective_permissions(base, &overwrites, user_id, &role_ids))
+    }
+
+    async fn set_voice_state(
+        &self,
+        channel_id: Uuid,
+        user_id: Uuid,
+        session_id: String,
+        muted: bool,
+        deafened: bool,
+    ) -> anyhow::Result<VoiceState> {
+        let channel = self.get_channel(channel_id).await?.ok_or(RepoError::ChannelNotFound)?;
+        if channel.kind != ChannelKind::Voice {
+            return Err(anyhow::anyhow!("channel is not a voice channel"));
+        }
+        if !self.is_member(channel.guild_id, user_id).await? {
+            return Err(RepoError::NotAMember.into());
+        }
+        let user = self.find_user(user_id).await?.ok_or(RepoError::UserNotFound)?;
+        let row = sqlx::query(
+            "INSERT INTO voice_states (id, channel_id, user_id, session_id, muted, deafened, joined_at)
+             VALUES ($1, $2, $3, $4, $5, $6, now())
+             ON CONFLICT (user_id) DO UPDATE
+             SET channel_id = EXCLUDED.channel_id,
+                 session_id = CASE WHEN EXCLUDED.session_id = '' THEN voice_states.session_id ELSE EXCLUDED.session_id END,
+                 muted = EXCLUDED.muted,
+                 deafened = EXCLUDED.deafened,
+                 joined_at = CASE WHEN voice_states.channel_id = EXCLUDED.channel_id THEN voice_states.joined_at ELSE now() END
+             RETURNING user_id, channel_id, session_id, muted, deafened, joined_at",
+        )
+        .bind(Uuid::new_v4())
+        .bind(channel_id)
+        .bind(user_id)
+        .bind(&session_id)
+        .bind(muted)
+        .bind(deafened)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(VoiceState {
+            user_id: row.get::<Uuid, _>("user_id"),
+            username: user.username,
+            channel_id: row.get::<Uuid, _>("channel_id"),
+            muted: row.get::<bool, _>("muted"),
+            deafened: row.get::<bool, _>("deafened"),
+            joined_at: row.get::<DateTime<Utc>, _>("joined_at"),
+        })
+    }
+
+    async fn clear_voice_state(&self, user_id: Uuid) -> anyhow::Result<Option<VoiceState>> {
+        let row = sqlx::query(
+            "DELETE FROM voice_states WHERE user_id = $1
+             RETURNING user_id, channel_id, session_id, muted, deafened, joined_at",
+        )
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else { return Ok(None); };
+        let uid: Uuid = row.get("user_id");
+        let username = self
+            .find_user(uid)
+            .await?
+            .map(|u| u.username)
+            .unwrap_or_else(|| "unknown".to_owned());
+        Ok(Some(VoiceState {
+            user_id: uid,
+            username,
+            channel_id: row.get::<Uuid, _>("channel_id"),
+            muted: row.get::<bool, _>("muted"),
+            deafened: row.get::<bool, _>("deafened"),
+            joined_at: row.get::<DateTime<Utc>, _>("joined_at"),
+        }))
+    }
+
+    async fn list_voice_states(&self, channel_id: Uuid) -> anyhow::Result<Vec<VoiceState>> {
+        let exists: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM channels WHERE id=$1")
+            .bind(channel_id).fetch_optional(&self.pool).await?;
+        if exists.is_none() { return Err(RepoError::ChannelNotFound.into()); }
+        let rows = sqlx::query(
+            "SELECT vs.user_id, u.username, vs.channel_id, vs.muted, vs.deafened, vs.joined_at
+             FROM voice_states vs
+             JOIN users u ON u.id = vs.user_id
+             WHERE vs.channel_id = $1
+             ORDER BY vs.joined_at ASC, vs.user_id ASC",
+        )
+        .bind(channel_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(map_voice_state).collect())
+    }
+
+    async fn update_role(
+        &self,
+        guild_id: Uuid,
+        actor_id: Uuid,
+        role_id: Uuid,
+        name: Option<String>,
+        color: Option<u32>,
+        permissions: Option<Permissions>,
+        position: Option<i32>,
+    ) -> anyhow::Result<Role> {
+        let mut tx = self.pool.begin().await?;
+        let g: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM guilds WHERE id=$1").bind(guild_id).fetch_optional(&mut *tx).await?;
+        if g.is_none() { return Err(RepoError::GuildNotFound.into()); }
+        let is_member: Option<(i64,)> = sqlx::query_as("SELECT 1::bigint FROM guild_members WHERE guild_id=$1 AND user_id=$2")
+            .bind(guild_id).bind(actor_id).fetch_optional(&mut *tx).await?;
+        if is_member.is_none() { return Err(RepoError::NotAMember.into()); }
+
+        let target_row = sqlx::query("SELECT id, guild_id, name, color, position, permissions, is_default FROM roles WHERE id=$1")
+            .bind(role_id).fetch_optional(&mut *tx).await?;
+        let Some(target_row) = target_row else { return Err(RepoError::RoleNotFound.into()); };
+        let target = map_role(&target_row);
+        if target.guild_id != guild_id { return Err(RepoError::RoleNotFound.into()); }
+
+        // Actor permissions and highest position.
+        let perm_rows: Vec<(i64,)> = sqlx::query_as(
+            "SELECT r.permissions FROM roles r JOIN member_roles mr ON mr.role_id=r.id WHERE mr.guild_id=$1 AND mr.user_id=$2",
+        ).bind(guild_id).bind(actor_id).fetch_all(&mut *tx).await?;
+        let mut actor_perms = Permissions::from_bits(0);
+        for (bits,) in &perm_rows { actor_perms = actor_perms.union(Permissions::from_bits(*bits as u64)); }
+        let pos_row: Option<(Option<i32>,)> = sqlx::query_as(
+            "SELECT MAX(r.position) FROM roles r JOIN member_roles mr ON mr.role_id=r.id WHERE mr.guild_id=$1 AND mr.user_id=$2",
+        ).bind(guild_id).bind(actor_id).fetch_optional(&mut *tx).await?;
+        let actor_highest = pos_row.and_then(|r| r.0).unwrap_or(i32::MIN);
+        let is_admin = actor_perms.is_administrator();
+
+        if !is_admin {
+            if target.position >= actor_highest { return Err(RepoError::HierarchyViolation.into()); }
+            if let Some(new_pos) = position {
+                if new_pos >= actor_highest { return Err(RepoError::HierarchyViolation.into()); }
+            }
+            if let Some(new_perms) = permissions {
+                if !actor_perms.contains(new_perms) { return Err(RepoError::HierarchyViolation.into()); }
+            }
+        }
+
+        let new_name = name.unwrap_or(target.name);
+        let new_color = color.unwrap_or(target.color);
+        let new_perms = permissions.unwrap_or(target.permissions);
+        let new_pos = position.unwrap_or(target.position);
+
+        let row = sqlx::query(
+            "UPDATE roles SET name=$1, color=$2, permissions=$3, position=$4
+             WHERE id=$5 AND guild_id=$6
+             RETURNING id, guild_id, name, color, position, permissions, is_default",
+        )
+        .bind(&new_name)
+        .bind(new_color as i32)
+        .bind(new_perms.bits() as i64)
+        .bind(new_pos)
+        .bind(role_id)
+        .bind(guild_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(map_role(&row))
+    }
+
+    async fn delete_role(&self, guild_id: Uuid, actor_id: Uuid, role_id: Uuid) -> anyhow::Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let g: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM guilds WHERE id=$1").bind(guild_id).fetch_optional(&mut *tx).await?;
+        if g.is_none() { return Err(RepoError::GuildNotFound.into()); }
+        let is_member: Option<(i64,)> = sqlx::query_as("SELECT 1::bigint FROM guild_members WHERE guild_id=$1 AND user_id=$2")
+            .bind(guild_id).bind(actor_id).fetch_optional(&mut *tx).await?;
+        if is_member.is_none() { return Err(RepoError::NotAMember.into()); }
+
+        let target_row = sqlx::query("SELECT id, guild_id, name, color, position, permissions, is_default FROM roles WHERE id=$1")
+            .bind(role_id).fetch_optional(&mut *tx).await?;
+        let Some(target_row) = target_row else { return Err(RepoError::RoleNotFound.into()); };
+        let target = map_role(&target_row);
+        if target.guild_id != guild_id { return Err(RepoError::RoleNotFound.into()); }
+        if target.is_default { return Err(RepoError::HierarchyViolation.into()); }
+
+        let perm_rows: Vec<(i64,)> = sqlx::query_as(
+            "SELECT r.permissions FROM roles r JOIN member_roles mr ON mr.role_id=r.id WHERE mr.guild_id=$1 AND mr.user_id=$2",
+        ).bind(guild_id).bind(actor_id).fetch_all(&mut *tx).await?;
+        let mut actor_perms = Permissions::from_bits(0);
+        for (bits,) in &perm_rows { actor_perms = actor_perms.union(Permissions::from_bits(*bits as u64)); }
+        let pos_row: Option<(Option<i32>,)> = sqlx::query_as(
+            "SELECT MAX(r.position) FROM roles r JOIN member_roles mr ON mr.role_id=r.id WHERE mr.guild_id=$1 AND mr.user_id=$2",
+        ).bind(guild_id).bind(actor_id).fetch_optional(&mut *tx).await?;
+        let actor_highest = pos_row.and_then(|r| r.0).unwrap_or(i32::MIN);
+
+        if !actor_perms.is_administrator() && target.position >= actor_highest {
+            return Err(RepoError::HierarchyViolation.into());
+        }
+
+        // member_roles and channel_overwrites have ON DELETE CASCADE on role_id; removing role is enough.
+        sqlx::query("DELETE FROM roles WHERE id=$1 AND guild_id=$2").bind(role_id).bind(guild_id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     fn backend_name(&self) -> &'static str {

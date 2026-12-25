@@ -2,6 +2,7 @@
 
 pub mod attachments;
 pub mod auth_routes;
+pub mod channel_permissions;
 pub mod channels;
 pub mod dms;
 pub mod friends;
@@ -16,11 +17,12 @@ pub mod roles;
 pub mod search;
 pub mod threads;
 pub mod voice;
+pub mod voice_states;
 
 use axum::{
     extract::State,
     response::IntoResponse,
-    routing::{get, post, put},
+    routing::{delete, get, patch, post, put},
     Json, Router,
 };
 use serde_json::json;
@@ -50,6 +52,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/guilds/{guild_id}/roles",
             get(roles::list_roles).post(roles::create_role),
+        )
+        .route(
+            "/api/v1/guilds/{guild_id}/roles/{role_id}",
+            patch(roles::update_role).delete(roles::delete_role),
         )
         .route(
             "/api/v1/guilds/{guild_id}/members/{user_id}/roles/{role_id}",
@@ -84,12 +90,40 @@ pub fn router(state: AppState) -> Router {
             post(attachments::upload_attachment),
         )
         .route(
+            "/api/v1/channels/{channel_id}/permissions",
+            get(channel_permissions::get_permissions),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/overwrites",
+            get(channel_permissions::list_overwrites).put(channel_permissions::upsert_overwrite),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/overwrites/{overwrite_id}",
+            delete(channel_permissions::delete_overwrite),
+        )
+        .route(
             "/api/v1/attachments/{id}",
             get(attachments::get_attachment),
         )
         .route(
             "/api/v1/channels/{channel_id}/voice/token",
             post(voice::voice_token),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/voice/join",
+            post(voice_states::join),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/voice/leave",
+            post(voice_states::leave),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/voice/state",
+            patch(voice_states::update_state),
+        )
+        .route(
+            "/api/v1/channels/{channel_id}/voice/states",
+            get(voice_states::list_states),
         )
         .route("/api/v1/threads/{thread_id}/messages", get(threads::list_thread_messages).post(threads::post_thread_message))
         .route("/api/v1/friends", get(friends::list_friends))

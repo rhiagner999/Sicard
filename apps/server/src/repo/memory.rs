@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sicard_core::{
-    Attachment, Channel, ChannelKind, DmChannel, Friend, FriendStatus, Guild, Message,
-    Notification, Permissions, Reaction, ReadState, Role, SearchHit, Thread, User,
+    Attachment, Channel, ChannelKind, ChannelOverwrite, DmChannel, Friend, FriendStatus, Guild,
+    Message, Notification, Permissions, Reaction, ReadState, Role, SearchHit, Thread, User,
+    VoiceState,
 };
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -36,9 +37,10 @@ struct Store {
     dm_members: HashMap<Uuid, Vec<Uuid>>, // dm_id -> user_ids
     reactions: HashMap<Uuid, StoredReaction>, // reaction_id -> reaction
     threads: HashMap<Uuid, Thread>,
-    thread_created_at: HashMap<Uuid, DateTime<Utc>>,
     read_states: HashMap<(Uuid, Uuid), Uuid>, // (user_id, channel_id) -> last_read_message_id
     notifications: HashMap<Uuid, StoredNotification>,
+    channel_overwrites: HashMap<Uuid, sicard_core::ChannelOverwrite>, // overwrite_id -> overwrite
+    voice_states: HashMap<Uuid, sicard_core::VoiceState>,             // user_id -> voice state
 }
 
 #[derive(Debug, Clone)]
@@ -101,6 +103,39 @@ fn normalize_pair(a: Uuid, b: Uuid) -> (Uuid, Uuid) {
 
 fn user_from_store(store: &Store, id: Uuid) -> Option<User> {
     store.users.get(&id).map(|s| s.user.clone())
+}
+
+fn member_permissions_in_store(store: &Store, guild_id: Uuid, user_id: Uuid) -> anyhow::Result<Permissions> {
+    if !store.members.contains_key(&(guild_id, user_id)) {
+        return Err(RepoError::NotAMember.into());
+    }
+    let role_ids = store
+        .member_roles
+        .get(&(guild_id, user_id))
+        .cloned()
+        .unwrap_or_default();
+    let mut perms = Permissions::from_bits(0);
+    for rid in role_ids {
+        if let Some(role) = store.roles.get(&rid) {
+            perms = perms.union(role.permissions);
+        }
+    }
+    Ok(perms)
+}
+
+fn highest_role_position_in_store(store: &Store, guild_id: Uuid, user_id: Uuid) -> i32 {
+    let role_ids = store
+        .member_roles
+        .get(&(guild_id, user_id))
+        .cloned()
+        .unwrap_or_default();
+    role_ids
+        .into_iter()
+        .filter_map(|rid| store.roles.get(&rid))
+        .filter(|r| r.guild_id == guild_id)
+        .map(|r| r.position)
+        .max()
+        .unwrap_or(i32::MIN)
 }
 
 #[async_trait]
@@ -818,9 +853,12 @@ impl Repo for MemoryRepo {
         if msg.channel_id != Some(channel_id) {
             return Err(RepoError::MessageNotFound.into());
         }
-        if store.threads.values().any(|t| t.parent_message_id == parent_message_id) {
-            // return existing
-            let t = store.threads.values().find(|t| t.parent_message_id == parent_message_id).cloned().unwrap();
+        if let Some(t) = store
+            .threads
+            .values()
+            .find(|t| t.parent_message_id == parent_message_id)
+            .cloned()
+        {
             return Ok(t);
         }
         let thread = Thread {
@@ -832,7 +870,6 @@ impl Repo for MemoryRepo {
             created_at: now(),
         };
         store.threads.insert(thread.id, thread.clone());
-        store.thread_created_at.insert(thread.id, now());
         Ok(thread)
     }
 
@@ -842,7 +879,7 @@ impl Repo for MemoryRepo {
         for t in &mut threads {
             t.message_count = store.messages.values().filter(|m| m.thread_id == Some(t.id)).count() as i64;
         }
-        threads.sort_by(|a, b| store.thread_created_at.get(&a.id).cmp(&store.thread_created_at.get(&b.id)).then(a.id.cmp(&b.id)));
+        threads.sort_by(|a, b| (a.created_at, a.id).cmp(&(b.created_at, b.id)));
         Ok(threads)
     }
 
@@ -998,7 +1035,301 @@ impl Repo for MemoryRepo {
         Ok(store.channels.get(&channel_id).map(|c| c.guild_id))
     }
 
+    async fn list_overwrites(&self, channel_id: Uuid) -> anyhow::Result<Vec<ChannelOverwrite>> {
+        let store = self.store.read().await;
+        if !store.channels.contains_key(&channel_id) {
+            return Err(RepoError::ChannelNotFound.into());
+        }
+        let mut out: Vec<ChannelOverwrite> = store
+            .channel_overwrites
+            .values()
+            .filter(|o| o.channel_id == channel_id)
+            .cloned()
+            .collect();
+        out.sort_by_key(|o| (o.role_id.is_none(), o.role_id, o.user_id, o.id));
+        Ok(out)
+    }
+
+    async fn upsert_overwrite(
+        &self,
+        channel_id: Uuid,
+        role_id: Option<Uuid>,
+        user_id: Option<Uuid>,
+        allow: Permissions,
+        deny: Permissions,
+    ) -> anyhow::Result<ChannelOverwrite> {
+        let mut store = self.store.write().await;
+        if !store.channels.contains_key(&channel_id) {
+            return Err(RepoError::ChannelNotFound.into());
+        }
+        if role_id.is_none() && user_id.is_none() {
+            return Err(anyhow::anyhow!("overwrite must target a role or a user"));
+        }
+        if let Some(rid) = role_id {
+            let Some(role) = store.roles.get(&rid) else {
+                return Err(RepoError::RoleNotFound.into());
+            };
+            let channel = store.channels.get(&channel_id).ok_or(RepoError::ChannelNotFound)?;
+            if role.guild_id != channel.guild_id {
+                return Err(RepoError::RoleNotFound.into());
+            }
+        }
+        if let Some(uid) = user_id {
+            if !store.users.contains_key(&uid) {
+                return Err(RepoError::UserNotFound.into());
+            }
+        }
+
+        // Find existing overwrite for the same target.
+        let existing_id = store.channel_overwrites.values().find(|o| {
+            o.channel_id == channel_id && o.role_id == role_id && o.user_id == user_id
+        }).map(|o| o.id);
+
+        let id = existing_id.unwrap_or_else(Uuid::new_v4);
+        let overwrite = ChannelOverwrite {
+            id,
+            channel_id,
+            role_id,
+            user_id,
+            allow,
+            deny,
+        };
+        store.channel_overwrites.insert(id, overwrite.clone());
+        Ok(overwrite)
+    }
+
+    async fn delete_overwrite(&self, channel_id: Uuid, overwrite_id: Uuid) -> anyhow::Result<()> {
+        let mut store = self.store.write().await;
+        let Some(existing) = store.channel_overwrites.get(&overwrite_id) else {
+            return Err(RepoError::OverwriteNotFound.into());
+        };
+        if existing.channel_id != channel_id {
+            return Err(RepoError::OverwriteNotFound.into());
+        }
+        store.channel_overwrites.remove(&overwrite_id);
+        Ok(())
+    }
+
+    async fn member_role_ids(&self, guild_id: Uuid, user_id: Uuid) -> anyhow::Result<Vec<Uuid>> {
+        let store = self.store.read().await;
+        if !store.members.contains_key(&(guild_id, user_id)) {
+            return Err(RepoError::NotAMember.into());
+        }
+        let mut ids = store
+            .member_roles
+            .get(&(guild_id, user_id))
+            .cloned()
+            .unwrap_or_default();
+        // Order with default (@everyone) role first so permission math can identify it.
+        ids.sort_by_key(|rid| {
+            let is_default = store.roles.get(rid).map(|r| !r.is_default).unwrap_or(true);
+            (is_default, *rid)
+        });
+        Ok(ids)
+    }
+
+    async fn channel_permissions(&self, channel_id: Uuid, user_id: Uuid) -> anyhow::Result<Permissions> {
+        let store = self.store.read().await;
+        let channel = store
+            .channels
+            .get(&channel_id)
+            .cloned()
+            .ok_or(RepoError::ChannelNotFound)?;
+        if !store.members.contains_key(&(channel.guild_id, user_id)) {
+            return Err(RepoError::NotAMember.into());
+        }
+        let mut role_ids = store
+            .member_roles
+            .get(&(channel.guild_id, user_id))
+            .cloned()
+            .unwrap_or_default();
+        role_ids.sort_by_key(|rid| {
+            let is_default = store.roles.get(rid).map(|r| !r.is_default).unwrap_or(true);
+            (is_default, *rid)
+        });
+        let mut base = Permissions::from_bits(0);
+        for rid in &role_ids {
+            if let Some(role) = store.roles.get(rid) {
+                base = base.union(role.permissions);
+            }
+        }
+        let overwrites: Vec<ChannelOverwrite> = store
+            .channel_overwrites
+            .values()
+            .filter(|o| o.channel_id == channel_id)
+            .cloned()
+            .collect();
+        Ok(crate::permissions::effective_permissions(
+            base, &overwrites, user_id, &role_ids,
+        ))
+    }
+
+    async fn set_voice_state(
+        &self,
+        channel_id: Uuid,
+        user_id: Uuid,
+        session_id: String,
+        muted: bool,
+        deafened: bool,
+    ) -> anyhow::Result<VoiceState> {
+        let mut store = self.store.write().await;
+        let channel = store.channels.get(&channel_id).cloned().ok_or(RepoError::ChannelNotFound)?;
+        if channel.kind != ChannelKind::Voice {
+            return Err(anyhow::anyhow!("channel is not a voice channel"));
+        }
+        if !store.members.contains_key(&(channel.guild_id, user_id)) {
+            return Err(RepoError::NotAMember.into());
+        }
+        let username = store
+            .users
+            .get(&user_id)
+            .map(|u| u.user.username.clone())
+            .ok_or(RepoError::UserNotFound)?;
+        let existing = store.voice_states.get(&user_id).cloned();
+        let joined_at = existing
+            .as_ref()
+            .filter(|vs| vs.channel_id == channel_id)
+            .map(|vs| vs.joined_at)
+            .unwrap_or_else(now);
+        let _session_id = if session_id.is_empty() {
+            // Preserve existing session when updating state in the same channel.
+            existing
+                .as_ref()
+                .filter(|vs| vs.channel_id == channel_id)
+                .map(|_| session_id.clone())
+                .unwrap_or(session_id)
+        } else {
+            session_id
+        };
+        let state = VoiceState {
+            user_id,
+            username,
+            channel_id,
+            muted,
+            deafened,
+            joined_at,
+        };
+        store.voice_states.insert(user_id, state.clone());
+        Ok(state)
+    }
+
+    async fn clear_voice_state(&self, user_id: Uuid) -> anyhow::Result<Option<VoiceState>> {
+        let mut store = self.store.write().await;
+        Ok(store.voice_states.remove(&user_id))
+    }
+
+    async fn list_voice_states(&self, channel_id: Uuid) -> anyhow::Result<Vec<VoiceState>> {
+        let store = self.store.read().await;
+        if !store.channels.contains_key(&channel_id) {
+            return Err(RepoError::ChannelNotFound.into());
+        }
+        let mut out: Vec<VoiceState> = store
+            .voice_states
+            .values()
+            .filter(|vs| vs.channel_id == channel_id)
+            .cloned()
+            .collect();
+        out.sort_by_key(|vs| (vs.joined_at, vs.user_id));
+        Ok(out)
+    }
+
+    async fn update_role(
+        &self,
+        guild_id: Uuid,
+        actor_id: Uuid,
+        role_id: Uuid,
+        name: Option<String>,
+        color: Option<u32>,
+        permissions: Option<Permissions>,
+        position: Option<i32>,
+    ) -> anyhow::Result<Role> {
+        let mut store = self.store.write().await;
+        if !store.guilds.contains_key(&guild_id) {
+            return Err(RepoError::GuildNotFound.into());
+        }
+        if !store.members.contains_key(&(guild_id, actor_id)) {
+            return Err(RepoError::NotAMember.into());
+        }
+        let Some(target) = store.roles.get(&role_id).cloned() else {
+            return Err(RepoError::RoleNotFound.into());
+        };
+        if target.guild_id != guild_id {
+            return Err(RepoError::RoleNotFound.into());
+        }
+
+        let actor_perms = member_permissions_in_store(&store, guild_id, actor_id)?;
+        let actor_highest = highest_role_position_in_store(&store, guild_id, actor_id);
+        let is_admin = actor_perms.is_administrator();
+
+        if !is_admin {
+            if target.position >= actor_highest {
+                return Err(RepoError::HierarchyViolation.into());
+            }
+            if let Some(new_pos) = position {
+                if new_pos >= actor_highest {
+                    return Err(RepoError::HierarchyViolation.into());
+                }
+            }
+            if let Some(new_perms) = permissions {
+                // may only assign permissions the actor themselves holds
+                if !actor_perms.contains(new_perms) {
+                    return Err(RepoError::HierarchyViolation.into());
+                }
+            }
+        }
+
+        let role = store.roles.get_mut(&role_id).ok_or(RepoError::RoleNotFound)?;
+        if let Some(name) = name {
+            role.name = name;
+        }
+        if let Some(color) = color {
+            role.color = color;
+        }
+        if let Some(perms) = permissions {
+            role.permissions = perms;
+        }
+        if let Some(pos) = position {
+            role.position = pos;
+        }
+        Ok(role.clone())
+    }
+
+    async fn delete_role(&self, guild_id: Uuid, actor_id: Uuid, role_id: Uuid) -> anyhow::Result<()> {
+        let mut store = self.store.write().await;
+        if !store.guilds.contains_key(&guild_id) {
+            return Err(RepoError::GuildNotFound.into());
+        }
+        if !store.members.contains_key(&(guild_id, actor_id)) {
+            return Err(RepoError::NotAMember.into());
+        }
+        let Some(target) = store.roles.get(&role_id).cloned() else {
+            return Err(RepoError::RoleNotFound.into());
+        };
+        if target.guild_id != guild_id {
+            return Err(RepoError::RoleNotFound.into());
+        }
+        if target.is_default {
+            return Err(RepoError::HierarchyViolation.into());
+        }
+
+        let actor_perms = member_permissions_in_store(&store, guild_id, actor_id)?;
+        let actor_highest = highest_role_position_in_store(&store, guild_id, actor_id);
+        if !actor_perms.is_administrator() && target.position >= actor_highest {
+            return Err(RepoError::HierarchyViolation.into());
+        }
+
+        store.roles.remove(&role_id);
+        // Remove role assignments.
+        for (_key, role_ids) in store.member_roles.iter_mut() {
+            role_ids.retain(|id| *id != role_id);
+        }
+        // Remove role overwrites.
+        store.channel_overwrites.retain(|_, o| o.role_id != Some(role_id));
+        Ok(())
+    }
+
     fn backend_name(&self) -> &'static str {
         "memory"
     }
 }
+

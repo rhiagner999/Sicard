@@ -48,6 +48,8 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
             event = events.recv() => {
                 match event {
                     Ok(event) => {
+                        // Forward all gateway events, including voice presence updates
+                        // (voice_join / voice_state / voice_leave).
                         let Ok(text) = serde_json::to_string(&event) else { continue; };
                         if socket.send(WsMessage::text(text)).await.is_err() {
                             break;

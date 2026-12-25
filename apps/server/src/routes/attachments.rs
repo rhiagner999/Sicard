@@ -67,17 +67,9 @@ async fn require_channel_perm(
         .await
         .map_err(api_error_from_repo)?
         .ok_or(ApiError::NotFound)?;
-    let is_member = state
-        .repo
-        .is_member(channel.guild_id, user_id)
-        .await
-        .map_err(api_error_from_repo)?;
-    if !is_member {
-        return Err(ApiError::Forbidden("you are not a member of this guild".to_owned()));
-    }
     let perms = state
         .repo
-        .member_permissions(channel.guild_id, user_id)
+        .channel_permissions(channel_id, user_id)
         .await
         .map_err(api_error_from_repo)?;
     if !perms.contains(perm) {
@@ -195,20 +187,14 @@ pub async fn get_attachment(
         .map_err(api_error_from_repo)?
         .ok_or(ApiError::NotFound)?;
 
-    // Check membership in the attachment's channel guild.
-    let channel = state
+    // Check channel access (membership + VIEW_CHANNEL, with overwrites).
+    let perms = state
         .repo
-        .get_channel(attachment.channel_id)
-        .await
-        .map_err(api_error_from_repo)?
-        .ok_or(ApiError::NotFound)?;
-    let is_member = state
-        .repo
-        .is_member(channel.guild_id, user_id)
+        .channel_permissions(attachment.channel_id, user_id)
         .await
         .map_err(api_error_from_repo)?;
-    if !is_member {
-        return Err(ApiError::Forbidden("you are not a member of this guild".to_owned()));
+    if !perms.contains(Permissions::VIEW_CHANNEL) {
+        return Err(ApiError::Forbidden("missing required permission".to_owned()));
     }
 
     // We need the storage path; the repo trait doesn't expose it. For the memory backend

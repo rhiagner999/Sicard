@@ -5,7 +5,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use sicard_core::{CreateRoleRequest, Permissions, Role};
+use sicard_core::{CreateRoleRequest, Permissions, Role, UpdateRoleRequest};
 use uuid::Uuid;
 
 use crate::{
@@ -97,6 +97,55 @@ pub async fn assign_role(
     state
         .repo
         .assign_role(guild_id, user_id, role_id)
+        .await
+        .map_err(api_error_from_repo)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Updates a role (requires MANAGE_ROLES; hierarchy enforced by storage).
+pub async fn update_role(
+    State(state): State<AppState>,
+    Path((guild_id, role_id)): Path<(Uuid, Uuid)>,
+    CurrentUser(actor): CurrentUser,
+    Json(req): Json<UpdateRoleRequest>,
+) -> Result<Json<Role>, ApiError> {
+    require_guild_perm(&state, guild_id, actor, Permissions::MANAGE_ROLES).await?;
+
+    if let Some(ref name) = req.name {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 64 {
+            return Err(ApiError::BadRequest(
+                "role name must be between 1 and 64 characters".to_owned(),
+            ));
+        }
+    }
+
+    let role = state
+        .repo
+        .update_role(
+            guild_id,
+            actor,
+            role_id,
+            req.name.as_ref().map(|n| n.trim().to_owned()),
+            req.color,
+            req.permissions.map(Permissions::from_bits),
+            req.position,
+        )
+        .await
+        .map_err(api_error_from_repo)?;
+    Ok(Json(role))
+}
+
+/// Deletes a role (requires MANAGE_ROLES; hierarchy enforced by storage).
+pub async fn delete_role(
+    State(state): State<AppState>,
+    Path((guild_id, role_id)): Path<(Uuid, Uuid)>,
+    CurrentUser(actor): CurrentUser,
+) -> Result<StatusCode, ApiError> {
+    require_guild_perm(&state, guild_id, actor, Permissions::MANAGE_ROLES).await?;
+    state
+        .repo
+        .delete_role(guild_id, actor, role_id)
         .await
         .map_err(api_error_from_repo)?;
     Ok(StatusCode::NO_CONTENT)

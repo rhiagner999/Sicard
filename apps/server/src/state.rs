@@ -28,6 +28,12 @@ pub enum GatewayEvent {
     Dm(sicard_core::Message),
     /// A notification was created for a user.
     Notification(sicard_core::Notification),
+    /// A user joined a voice channel.
+    VoiceJoin(sicard_core::VoiceState),
+    /// A user left a voice channel.
+    VoiceLeave(sicard_core::VoiceState),
+    /// A user's voice state was updated (mute/deafen).
+    VoiceState(sicard_core::VoiceState),
 }
 
 /// State shared across all handlers and extractors.

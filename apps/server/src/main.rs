@@ -3,6 +3,7 @@
 mod auth;
 mod config;
 mod error;
+mod permissions;
 mod repo;
 mod routes;
 mod state;

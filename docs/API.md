@@ -12,13 +12,18 @@ Base: `/api/v1` (unless noted). Authenticated endpoints require `Authorization: 
 | GET | `/api/v1/users/@me` | yes | - | Current user |
 | GET | `/api/v1/guilds` | yes | - | Guilds for current user |
 | POST | `/api/v1/guilds` | yes | `{name}` | Creates guild |
-| GET | `/api/v1/guilds/{guild_id}/channels` | yes | - | Requires membership + VIEW_CHANNEL |
+| GET | `/api/v1/guilds/{guild_id}/channels` | yes | - | Requires membership; channels hidden by VIEW_CHANNEL overwrites are omitted |
 | POST | `/api/v1/guilds/{guild_id}/channels` | yes | `{name, kind}` | Requires MANAGE_CHANNELS |
+| GET | `/api/v1/guilds/{guild_id}/roles` | yes | - | Lists roles (member only) |
+| POST | `/api/v1/guilds/{guild_id}/roles` | yes | `{name, color?, permissions?}` | Requires MANAGE_ROLES |
+| PATCH | `/api/v1/guilds/{guild_id}/roles/{role_id}` | yes | `{name?, color?, permissions?, position?}` | Requires MANAGE_ROLES; hierarchy enforced |
+| DELETE | `/api/v1/guilds/{guild_id}/roles/{role_id}` | yes | - | 204; requires MANAGE_ROLES; hierarchy enforced |
+| PUT | `/api/v1/guilds/{guild_id}/members/{user_id}/roles/{role_id}` | yes | - | Requires MANAGE_ROLES |
 | GET | `/api/v1/channels/{channel_id}/messages?limit=&before=` | yes | - | Newest first; includes `attachments` and `reactions` (`count`, `me`) |
 | POST | `/api/v1/channels/{channel_id}/messages` | yes | `{content, attachment_ids?}` | Broadcasts gateway `message`; creates mention notifications |
 | POST | `/api/v1/channels/{channel_id}/attachments` | yes | multipart | Upload attachment |
 | GET | `/api/v1/attachments/{id}` | yes | - | Download attachment |
-| GET | `/api/v1/gateway` | no (upgrade) | - | WebSocket; emits `hello`, `message`, `reaction`, `dm`, `notification` |
+| GET | `/api/v1/gateway` | no (upgrade) | - | WebSocket; emits `hello`, `message`, `reaction`, `dm`, `notification`, `voice_join`, `voice_leave`, `voice_state` |
 
 ## Friends
 
@@ -65,6 +70,20 @@ Base: `/api/v1` (unless noted). Authenticated endpoints require `Authorization: 
 | GET | `/api/v1/read-states` | yes | - | Returns `{channel_id, last_read_message_id}` entries |
 | GET | `/api/v1/search?q=&limit=&channel_id=` | yes | - | Case-insensitive substring search over visible guild channels and DMs |
 
+## Permissions & Voice
+
+| Method | Path | Auth | Body | Notes |
+|---|---|---|---|---|
+| GET | `/api/v1/channels/{channel_id}/permissions` | yes | - | Returns `{permissions: u64}` (effective for caller, overwrites applied) |
+| GET | `/api/v1/channels/{channel_id}/overwrites` | yes | - | Lists overwrites (requires VIEW_CHANNEL) |
+| PUT | `/api/v1/channels/{channel_id}/overwrites` | yes | `{role_id?, user_id?, allow, deny}` | Upsert overwrite (requires MANAGE_CHANNELS); exactly one target |
+| DELETE | `/api/v1/channels/{channel_id}/overwrites/{overwrite_id}` | yes | - | 204; requires MANAGE_CHANNELS |
+| POST | `/api/v1/channels/{channel_id}/voice/token` | yes | - | Legacy token mint (501 if LiveKit not configured) |
+| POST | `/api/v1/channels/{channel_id}/voice/join` | yes | - | Requires CONNECT on a voice channel; records presence, returns `{url, token, room}` (501 if not configured) |
+| POST | `/api/v1/channels/{channel_id}/voice/leave` | yes | - | 204; clears caller voice presence |
+| PATCH | `/api/v1/channels/{channel_id}/voice/state` | yes | `{muted, deafened}` | Updates caller voice state; returns `VoiceState` |
+| GET | `/api/v1/channels/{channel_id}/voice/states` | yes | - | Lists voice presence in channel (member, VIEW_CHANNEL) |
+
 ## Gateway events
 
 WebSocket frames are JSON with `op` and `data` (except `hello`/`pong` which may be op-only):
@@ -75,6 +94,9 @@ WebSocket frames are JSON with `op` and `data` (except `hello`/`pong` which may 
 - `reaction` data: `{message_id, emoji, count}`
 - `dm` data: `Message`
 - `notification` data: `Notification`
+- `voice_join` data: `VoiceState`
+- `voice_leave` data: `VoiceState`
+- `voice_state` data: `VoiceState`
 
 ## Notes
 

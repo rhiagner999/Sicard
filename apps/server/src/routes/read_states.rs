@@ -17,23 +17,9 @@ pub async fn ack(
     CurrentUser(user_id): CurrentUser,
     Json(req): Json<AckRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let channel = state
-        .repo
-        .get_channel(channel_id)
-        .await
-        .map_err(api_error_from_repo)?
-        .ok_or(ApiError::NotFound)?;
-    if !state
-        .repo
-        .is_member(channel.guild_id, user_id)
-        .await
-        .map_err(api_error_from_repo)?
-    {
-        return Err(ApiError::Forbidden("you are not a member of this guild".to_owned()));
-    }
     let perms = state
         .repo
-        .member_permissions(channel.guild_id, user_id)
+        .channel_permissions(channel_id, user_id)
         .await
         .map_err(api_error_from_repo)?;
     if !perms.contains(Permissions::VIEW_CHANNEL) {

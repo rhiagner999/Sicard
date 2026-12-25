@@ -229,6 +229,56 @@ pub struct ReadState {
     pub last_read_message_id: Uuid,
 }
 
+/// A per-channel permission overwrite for a role or a specific member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ChannelOverwrite {
+    /// Stable overwrite identifier.
+    pub id: Uuid,
+    /// Channel this overwrite applies to.
+    pub channel_id: Uuid,
+    /// Target role, if this is a role overwrite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<Uuid>,
+    /// Target user, if this is a member overwrite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<Uuid>,
+    /// Permissions explicitly allowed.
+    pub allow: Permissions,
+    /// Permissions explicitly denied.
+    pub deny: Permissions,
+}
+
+/// A user's presence in a voice channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct VoiceState {
+    /// User identifier.
+    pub user_id: Uuid,
+    /// Username for display.
+    pub username: String,
+    /// Channel the user is connected to.
+    pub channel_id: Uuid,
+    /// Whether the user is self-muted.
+    pub muted: bool,
+    /// Whether the user is self-deafened.
+    pub deafened: bool,
+    /// When the user joined the channel.
+    pub joined_at: DateTime<Utc>,
+}
+
+/// Response returned when joining a voice channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct VoiceJoinResponse {
+    /// LiveKit server WebSocket URL.
+    pub url: String,
+    /// Signed LiveKit join token.
+    pub token: String,
+    /// Room name (the channel identifier).
+    pub room: String,
+}
+
 /// Placeholder map type re-exported for convenience in consumers.
 pub type ReactionMap = HashMap<Uuid, Vec<Reaction>>;
 
@@ -342,6 +392,60 @@ pub struct CreateRoleRequest {
     pub color: u32,
     /// Permission bitset.
     #[serde(default)]
+    pub permissions: u64,
+}
+
+/// Request body for `PATCH /api/v1/guilds/{guild_id}/roles/{role_id}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct UpdateRoleRequest {
+    /// New role name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// New packed RGB color.
+    #[serde(default)]
+    pub color: Option<u32>,
+    /// New permission bitset.
+    #[serde(default)]
+    pub permissions: Option<u64>,
+    /// New sort position.
+    #[serde(default)]
+    pub position: Option<i32>,
+}
+
+/// Request body for `PUT /api/v1/channels/{channel_id}/overwrites`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct UpsertOverwriteRequest {
+    /// Target role id (exactly one of `role_id` or `user_id` must be set).
+    #[serde(default)]
+    pub role_id: Option<Uuid>,
+    /// Target user id.
+    #[serde(default)]
+    pub user_id: Option<Uuid>,
+    /// Permission bits to allow.
+    #[serde(default)]
+    pub allow: u64,
+    /// Permission bits to deny.
+    #[serde(default)]
+    pub deny: u64,
+}
+
+/// Request body for `PATCH /api/v1/channels/{channel_id}/voice/state`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct UpdateVoiceStateRequest {
+    /// Whether the user is self-muted.
+    pub muted: bool,
+    /// Whether the user is self-deafened.
+    pub deafened: bool,
+}
+
+/// Response body for channel permission resolution.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ChannelPermissionsResponse {
+    /// Effective permission bits for the caller.
     pub permissions: u64,
 }
 

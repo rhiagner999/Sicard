@@ -6,8 +6,8 @@ pub mod pg;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sicard_core::{
-    Attachment, Channel, ChannelKind, DmChannel, Friend, Guild, Message, Notification, Permissions,
-    ReadState, Role, SearchHit, Thread, User,
+    Attachment, Channel, ChannelKind, ChannelOverwrite, DmChannel, Friend, Guild, Message,
+    Notification, Permissions, ReadState, Role, SearchHit, Thread, User, VoiceState,
 };
 use std::collections::HashMap;
 use thiserror::Error;
@@ -64,6 +64,15 @@ pub enum RepoError {
     /// A user cannot open a DM with themselves.
     #[error("cannot DM yourself")]
     CannotDmSelf,
+    /// The caller cannot act on a role at or above their own highest role.
+    #[error("role hierarchy violation")]
+    HierarchyViolation,
+    /// The referenced overwrite does not exist.
+    #[error("overwrite not found")]
+    OverwriteNotFound,
+    /// The user is not currently in a voice channel.
+    #[error("voice state not found")]
+    VoiceStateNotFound,
 }
 
 /// Persistence interface for Sicard entities.
@@ -307,6 +316,60 @@ pub trait Repo: Send + Sync {
 
     /// Returns the guild ID for a channel.
     async fn channel_guild_id(&self, channel_id: Uuid) -> anyhow::Result<Option<Uuid>>;
+
+    /// Lists permission overwrites for a channel.
+    async fn list_overwrites(&self, channel_id: Uuid) -> anyhow::Result<Vec<ChannelOverwrite>>;
+
+    /// Creates or replaces a permission overwrite for a role or user on a channel.
+    async fn upsert_overwrite(
+        &self,
+        channel_id: Uuid,
+        role_id: Option<Uuid>,
+        user_id: Option<Uuid>,
+        allow: Permissions,
+        deny: Permissions,
+    ) -> anyhow::Result<ChannelOverwrite>;
+
+    /// Deletes a permission overwrite by id.
+    async fn delete_overwrite(&self, channel_id: Uuid, overwrite_id: Uuid) -> anyhow::Result<()>;
+
+    /// Returns the role IDs assigned to a guild member, ordered with the default role first.
+    async fn member_role_ids(&self, guild_id: Uuid, user_id: Uuid) -> anyhow::Result<Vec<Uuid>>;
+
+    /// Resolves the effective permissions for `user_id` in `channel_id`, applying overwrites.
+    /// Returns `RepoError::NotAMember` when the user is not in the channel's guild.
+    async fn channel_permissions(&self, channel_id: Uuid, user_id: Uuid) -> anyhow::Result<Permissions>;
+
+    /// Records or updates a user's voice presence in a channel.
+    async fn set_voice_state(
+        &self,
+        channel_id: Uuid,
+        user_id: Uuid,
+        session_id: String,
+        muted: bool,
+        deafened: bool,
+    ) -> anyhow::Result<VoiceState>;
+
+    /// Clears a user's voice presence (leave). Returns the cleared state if any.
+    async fn clear_voice_state(&self, user_id: Uuid) -> anyhow::Result<Option<VoiceState>>;
+
+    /// Lists voice states for a channel.
+    async fn list_voice_states(&self, channel_id: Uuid) -> anyhow::Result<Vec<VoiceState>>;
+
+    /// Updates a role with hierarchy enforcement relative to `actor_id`.
+    async fn update_role(
+        &self,
+        guild_id: Uuid,
+        actor_id: Uuid,
+        role_id: Uuid,
+        name: Option<String>,
+        color: Option<u32>,
+        permissions: Option<Permissions>,
+        position: Option<i32>,
+    ) -> anyhow::Result<Role>;
+
+    /// Deletes a role with hierarchy enforcement relative to `actor_id`.
+    async fn delete_role(&self, guild_id: Uuid, actor_id: Uuid, role_id: Uuid) -> anyhow::Result<()>;
 
     /// Human-readable name of this backend, reported by `/health`.
     fn backend_name(&self) -> &'static str;
