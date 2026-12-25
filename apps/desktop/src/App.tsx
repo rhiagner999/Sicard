@@ -4,6 +4,8 @@ import { ChatPane } from "./components/ChatPane";
 import { DmSidebar } from "./components/DmSidebar";
 import { MemberList } from "./components/MemberList";
 import { ServerRail } from "./components/ServerRail";
+import { NotificationPopover, type NotificationItem } from "./components/NotificationPopover";
+import { SearchPanel, type SearchHit } from "./components/SearchPanel";
 import { ThreadPanel } from "./components/ThreadPanel";
 import { VoiceStage } from "./components/VoiceStage";
 import { channels, members, messages as seedMessages, servers, voiceChannels } from "./data/mock";
@@ -69,6 +71,43 @@ export default function App() {
   });
 
   const [voiceChannel, setVoiceChannel] = useState<string | null>(initialVoiceChannel);
+  const [searchQuery, setSearchQuery] = useState(() =>
+    typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("search") ?? "",
+  );
+  const [searchOpen, setSearchOpen] = useState(() => {
+    if (typeof window === "undefined") return false;
+    return new URLSearchParams(window.location.search).has("search");
+  });
+  const [notificationsOpen, setNotificationsOpen] = useState(() => {
+    if (typeof window === "undefined") return false;
+    return new URLSearchParams(window.location.search).get("notifications") === "1";
+  });
+  const [notifications, setNotifications] = useState<NotificationItem[]>([
+    {
+      id: "n1",
+      kind: "mention",
+      title: "Marcus Vance mentioned you",
+      body: "“@alex_dev can you check the focus ring on the new buttons?”",
+      time: "10:58",
+      read: false,
+    },
+    {
+      id: "n2",
+      kind: "dm",
+      title: "Sarah Chen",
+      body: "Sent you the updated tokens file",
+      time: "10:41",
+      read: false,
+    },
+    {
+      id: "n3",
+      kind: "friend_request",
+      title: "Chloe Kim",
+      body: "wants to be your friend",
+      time: "09:12",
+      read: true,
+    },
+  ]);
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>("idle");
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceParticipants, setVoiceParticipants] = useState<VoiceParticipant[]>([]);
@@ -77,10 +116,20 @@ export default function App() {
   const roomRef = useRef<Room | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
 
+  const unreadNotifications = notifications.filter((item) => !item.read).length;
+
   const channelName = useMemo(
     () => channels.find((channel) => channel.id === activeChannel)?.name ?? activeChannel,
     [activeChannel],
   );
+
+  const searchResults: SearchHit[] = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    if (!query) return [];
+    return messages
+      .filter((message) => message.content.toLowerCase().includes(query))
+      .map((message) => ({ channel: channelName, message }));
+  }, [channelName, messages, searchQuery]);
 
   const voiceChannelName = useMemo(
     () => voiceChannels.find((channel) => channel.id === voiceChannel)?.name ?? "Voice",
@@ -200,7 +249,17 @@ export default function App() {
       ) : (
         <DmSidebar friends={members.filter((member) => member.status === "online")} activeDm={activeDm} onSelect={setActiveDm} />
       )}
-      {voiceChannel ? (
+      {searchOpen ? (
+        <SearchPanel
+          query={searchQuery}
+          results={searchResults}
+          onQueryChange={setSearchQuery}
+          onClose={() => {
+            setSearchOpen(false);
+            setSearchQuery("");
+          }}
+        />
+      ) : voiceChannel ? (
         <VoiceStage
           channelName={voiceChannelName}
           status={voiceStatus}
@@ -228,8 +287,21 @@ export default function App() {
           messages={messages}
           onSend={send}
           onOpenThread={setOpenThread}
+          onSearch={(query) => {
+            setSearchQuery(query);
+            setSearchOpen(true);
+          }}
+          onOpenNotifications={() => setNotificationsOpen((open) => !open)}
+          unreadNotifications={unreadNotifications}
         />
       )}
+      {notificationsOpen ? (
+        <NotificationPopover
+          items={notifications}
+          onClose={() => setNotificationsOpen(false)}
+          onMarkAllRead={() => setNotifications((current) => current.map((item) => ({ ...item, read: true })))}
+        />
+      ) : null}
       {openThread ? (
         <ThreadPanel
           parent={openThread}

@@ -9,11 +9,27 @@ interface Props {
   onSend: (content: string) => void;
   /** Opens the thread panel for a message. */
   onOpenThread?: (message: Message) => void;
+  /** Runs a search when the user submits the header search box. */
+  onSearch?: (query: string) => void;
+  /** Opens the notification inbox. */
+  onOpenNotifications?: () => void;
+  /** Number of unread notifications, shown as a badge. */
+  unreadNotifications?: number;
   /** Direct messages address a person instead of a channel. */
   direct?: boolean;
 }
 
-export function ChatPane({ channelName, topic, messages, onSend, direct = false, onOpenThread }: Props) {
+export function ChatPane({
+  channelName,
+  topic,
+  messages,
+  onSend,
+  direct = false,
+  onOpenThread,
+  onSearch,
+  onOpenNotifications,
+  unreadNotifications = 0,
+}: Props) {
   const [draft, setDraft] = useState("");
 
   function submit() {
@@ -39,10 +55,18 @@ export function ChatPane({ channelName, topic, messages, onSend, direct = false,
           </button>
           <label className="search">
             <Icon name="search" size={15} />
-            <input type="search" placeholder="Search" aria-label="Search" />
+            <input
+              type="search"
+              placeholder="Search"
+              aria-label="Search"
+              onKeyDown={(event) => {
+                if (event.key === "Enter") onSearch?.(event.currentTarget.value);
+              }}
+            />
           </label>
-          <button type="button" className="icon-button" aria-label="Notifications">
+          <button type="button" className="icon-button icon-button--badge" aria-label="Notifications" onClick={onOpenNotifications}>
             <Icon name="bell" size={18} />
+            {unreadNotifications > 0 ? <span className="icon-button__badge">{unreadNotifications}</span> : null}
           </button>
           <button type="button" className="icon-button" aria-label="Pinned messages">
             <Icon name="pin" size={18} />

@@ -923,3 +923,247 @@ button {
 .app--thread .members {
   display: none;
 }
+
+/* Search panel */
+.search-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--panel);
+}
+
+.search-panel__header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 18px;
+  height: 60px;
+  border-bottom: 1px solid var(--stroke);
+}
+
+.search-panel__title {
+  margin: 0;
+  font-size: 1rem;
+  white-space: nowrap;
+}
+
+.search--panel {
+  flex: 1;
+  min-width: 0;
+}
+
+.search-panel__filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--stroke);
+}
+
+.chip {
+  font-size: 0.72rem;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #1a1a25;
+  border: 1px solid var(--stroke);
+  color: var(--muted);
+}
+
+.chip--active {
+  background: #241f3d;
+  border-color: #3a3268;
+  color: #c9bdff;
+}
+
+.search-panel__count {
+  margin-left: auto;
+  font-size: 0.72rem;
+  color: var(--muted-2);
+}
+
+.search-panel__body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 18px;
+}
+
+.search-panel__empty {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.search-group + .search-group {
+  margin-top: 18px;
+}
+
+.search-group__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  color: var(--muted-2);
+  text-transform: uppercase;
+}
+
+.search-hit {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  padding: 10px;
+  border-radius: 10px;
+  background: #14141d;
+  border: 1px solid var(--stroke);
+}
+
+.search-hit + .search-hit {
+  margin-top: 8px;
+}
+
+.search-hit__meta {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+.search-hit__meta time {
+  color: var(--muted-2);
+  font-size: 0.68rem;
+}
+
+.search-hit__text {
+  margin: 3px 0 0;
+  font-size: 0.83rem;
+  color: #d5d7e3;
+  line-height: 1.5;
+}
+
+.search-hit__jump {
+  font-size: 0.72rem;
+  padding: 5px 10px;
+}
+
+/* Notifications */
+.icon-button--badge {
+  position: relative;
+}
+
+.icon-button__badge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: #ff5d73;
+  color: #fff;
+  font-size: 0.6rem;
+  display: grid;
+  place-items: center;
+}
+
+.notifications {
+  position: absolute;
+  top: 64px;
+  right: 18px;
+  width: 360px;
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  background: #14141d;
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  box-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.8);
+  z-index: 20;
+  overflow: hidden;
+}
+
+.notifications__header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--stroke);
+}
+
+.notifications__title {
+  margin: 0;
+  font-size: 0.9rem;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+}
+
+.notifications__badge {
+  font-size: 0.66rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #2a2444;
+  color: #b9a6ff;
+}
+
+.notifications__action {
+  font-size: 0.72rem;
+  color: var(--accent);
+}
+
+.notifications__list {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+}
+
+.notification {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  align-items: start;
+}
+
+.notification--unread {
+  background: #1b1b28;
+}
+
+.notification__icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  background: #241f3d;
+  color: #b9a6ff;
+}
+
+.notification__title {
+  margin: 0;
+  font-size: 0.8rem;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.notification__kind {
+  font-style: normal;
+  font-size: 0.62rem;
+  color: var(--muted-2);
+}
+
+.notification__body {
+  margin: 2px 0 0;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.notification__time {
+  font-size: 0.66rem;
+  color: var(--muted-2);
+}
