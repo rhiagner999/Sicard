@@ -4,8 +4,9 @@ use anyhow::{bail, Context};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sicard_core::{
-    Attachment, Channel, ChannelKind, ChannelOverwrite, DmChannel, Friend, FriendStatus, Guild,
-    Message, Notification, Permissions, Reaction, ReadState, Role, SearchHit, Thread, User, VoiceState,
+    Application, Attachment, Channel, ChannelKind, ChannelOverwrite, DmChannel, Friend, FriendStatus,
+    Guild, Message, Notification, Permissions, Reaction, ReadState, Role, SearchHit, Thread, User,
+    VoiceState, Webhook,
 };
 use sqlx::{postgres::PgRow, PgPool, Row};
 use uuid::Uuid;
@@ -55,6 +56,7 @@ fn map_user(row: &PgRow) -> User {
         username: row.get::<String, _>("username"),
         display_name: row.get::<String, _>("display_name"),
         created_at: row.get::<DateTime<Utc>, _>("created_at"),
+        is_bot: row.try_get("is_bot").unwrap_or(false),
     }
 }
 
@@ -771,7 +773,7 @@ impl Repo for PgRepo {
                 "blocked" => sicard_core::FriendStatus::Blocked,
                 _ => sicard_core::FriendStatus::Pending,
             };
-            let user = User { id: row.get("uid"), username: row.get("username"), display_name: row.get("display_name"), created_at: row.get("created_at") };
+            let user = User { id: row.get("uid"), username: row.get("username"), display_name: row.get("display_name"), created_at: row.get("created_at"), is_bot: false };
             out.push(Friend { user, status });
         }
         Ok(out)
@@ -1359,6 +1361,305 @@ impl Repo for PgRepo {
         Ok(())
     }
 
+    async fn create_application(
+        &self,
+        application: Application,
+        client_secret_hash: String,
+        bot_token: Option<String>,
+    ) -> anyhow::Result<Application> {
+        let row = sqlx::query(
+            "INSERT INTO applications (id, owner_id, name, description, icon_url, client_id, client_secret_hash, bot_user_id, redirect_uris, bot_token_hash)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+             RETURNING id, owner_id, name, description, icon_url, client_id, bot_user_id, redirect_uris, created_at",
+        )
+        .bind(application.id)
+        .bind(application.owner_id)
+        .bind(&application.name)
+        .bind(&application.description)
+        .bind(&application.icon_url)
+        .bind(&application.client_id)
+        .bind(&client_secret_hash)
+        .bind(application.bot_user_id)
+        .bind(&application.redirect_uris)
+        .bind(&bot_token)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(map_application(&row))
+    }
+
+    async fn list_applications(&self, owner_id: Uuid) -> anyhow::Result<Vec<Application>> {
+        let rows = sqlx::query(
+            "SELECT id, owner_id, name, description, icon_url, client_id, bot_user_id, redirect_uris, created_at
+             FROM applications WHERE owner_id = $1 ORDER BY created_at ASC",
+        )
+        .bind(owner_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(map_application).collect())
+    }
+
+    async fn get_application(&self, id: Uuid) -> anyhow::Result<Option<Application>> {
+        let row = sqlx::query(
+            "SELECT id, owner_id, name, description, icon_url, client_id, bot_user_id, redirect_uris, created_at
+             FROM applications WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.as_ref().map(map_application))
+    }
+
+    async fn get_application_by_client_id(&self, client_id: &str) -> anyhow::Result<Option<Application>> {
+        let row = sqlx::query(
+            "SELECT id, owner_id, name, description, icon_url, client_id, bot_user_id, redirect_uris, created_at
+             FROM applications WHERE client_id = $1",
+        )
+        .bind(client_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.as_ref().map(map_application))
+    }
+
+    async fn update_application(
+        &self,
+        id: Uuid,
+        name: Option<String>,
+        description: Option<String>,
+        icon_url: Option<String>,
+        redirect_uris: Option<Vec<String>>,
+    ) -> anyhow::Result<Application> {
+        let row = sqlx::query(
+            "UPDATE applications SET
+                name = COALESCE($2, name),
+                description = COALESCE($3, description),
+                icon_url = COALESCE($4, icon_url),
+                redirect_uris = COALESCE($5, redirect_uris)
+             WHERE id = $1
+             RETURNING id, owner_id, name, description, icon_url, client_id, bot_user_id, redirect_uris, created_at",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(description)
+        .bind(icon_url)
+        .bind(redirect_uris)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(RepoError::ApplicationNotFound)?;
+        Ok(map_application(&row))
+    }
+
+    async fn delete_application(&self, id: Uuid) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM applications WHERE id = $1").bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    async fn application_secret_hash(&self, id: Uuid) -> anyhow::Result<Option<String>> {
+        let row = sqlx::query("SELECT client_secret_hash FROM applications WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|r| r.get("client_secret_hash")))
+    }
+
+    async fn set_bot_token(&self, application_id: Uuid, token: String) -> anyhow::Result<()> {
+        sqlx::query("UPDATE applications SET bot_token_hash = $2 WHERE id = $1")
+            .bind(application_id)
+            .bind(token)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn find_application_by_bot_token(&self, token: &str) -> anyhow::Result<Option<Application>> {
+        let row = sqlx::query(
+            "SELECT id, owner_id, name, description, icon_url, client_id, bot_user_id, redirect_uris, created_at
+             FROM applications WHERE bot_token_hash = $1",
+        )
+        .bind(token)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.as_ref().map(map_application))
+    }
+
+    async fn create_webhook(&self, webhook: Webhook) -> anyhow::Result<Webhook> {
+        let row = sqlx::query(
+            "INSERT INTO webhooks (id, application_id, channel_id, name, token, avatar_url)
+             VALUES ($1,$2,$3,$4,$5,$6)
+             RETURNING id, application_id, channel_id, name, token, avatar_url, created_at",
+        )
+        .bind(webhook.id)
+        .bind(webhook.application_id)
+        .bind(webhook.channel_id)
+        .bind(&webhook.name)
+        .bind(&webhook.token)
+        .bind(&webhook.avatar_url)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(map_webhook(&row))
+    }
+
+    async fn list_webhooks(&self, application_id: Uuid) -> anyhow::Result<Vec<Webhook>> {
+        let rows = sqlx::query(
+            "SELECT id, application_id, channel_id, name, token, avatar_url, created_at
+             FROM webhooks WHERE application_id = $1 ORDER BY created_at ASC",
+        )
+        .bind(application_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(map_webhook).collect())
+    }
+
+    async fn delete_webhook(&self, id: Uuid, application_id: Uuid) -> anyhow::Result<()> {
+        let result = sqlx::query("DELETE FROM webhooks WHERE id = $1 AND application_id = $2")
+            .bind(id)
+            .bind(application_id)
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(RepoError::WebhookNotFound.into());
+        }
+        Ok(())
+    }
+
+    async fn find_webhook_by_token(&self, token: &str) -> anyhow::Result<Option<Webhook>> {
+        let row = sqlx::query(
+            "SELECT id, application_id, channel_id, name, token, avatar_url, created_at
+             FROM webhooks WHERE token = $1",
+        )
+        .bind(token)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.as_ref().map(map_webhook))
+    }
+
+    async fn create_oauth_code(
+        &self,
+        code: String,
+        application_id: Uuid,
+        user_id: Uuid,
+        scopes: Vec<String>,
+        redirect_uri: String,
+        expires_at: DateTime<Utc>,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO oauth_codes (code, application_id, user_id, scopes, redirect_uri, expires_at)
+             VALUES ($1,$2,$3,$4,$5,$6)",
+        )
+        .bind(code)
+        .bind(application_id)
+        .bind(user_id)
+        .bind(scopes)
+        .bind(redirect_uri)
+        .bind(expires_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn consume_oauth_code(&self, code: &str) -> anyhow::Result<Option<(Uuid, Uuid, Vec<String>, String)>> {
+        let row = sqlx::query(
+            "DELETE FROM oauth_codes WHERE code = $1 AND expires_at > now()
+             RETURNING application_id, user_id, scopes, redirect_uri",
+        )
+        .bind(code)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| {
+            (
+                r.get::<Uuid, _>("application_id"),
+                r.get::<Uuid, _>("user_id"),
+                r.get::<Vec<String>, _>("scopes"),
+                r.get::<String, _>("redirect_uri"),
+            )
+        }))
+    }
+
+    async fn create_oauth_token(
+        &self,
+        token: String,
+        application_id: Uuid,
+        user_id: Uuid,
+        scopes: Vec<String>,
+        expires_at: DateTime<Utc>,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO oauth_tokens (token, application_id, user_id, scopes, expires_at)
+             VALUES ($1,$2,$3,$4,$5)",
+        )
+        .bind(token)
+        .bind(application_id)
+        .bind(user_id)
+        .bind(scopes)
+        .bind(expires_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn find_oauth_token(&self, token: &str) -> anyhow::Result<Option<(Uuid, Uuid, Vec<String>)>> {
+        let row = sqlx::query(
+            "SELECT application_id, user_id, scopes FROM oauth_tokens WHERE token = $1 AND expires_at > now()",
+        )
+        .bind(token)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| {
+            (
+                r.get::<Uuid, _>("application_id"),
+                r.get::<Uuid, _>("user_id"),
+                r.get::<Vec<String>, _>("scopes"),
+            )
+        }))
+    }
+
+    async fn list_bot_guilds(&self, bot_user_id: Uuid) -> anyhow::Result<Vec<Uuid>> {
+        let rows = sqlx::query("SELECT guild_id FROM bot_guilds WHERE bot_user_id = $1")
+            .bind(bot_user_id)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.iter().map(|r| r.get::<Uuid, _>("guild_id")).collect())
+    }
+
+    async fn add_bot_to_guild(&self, guild_id: Uuid, bot_user_id: Uuid) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO bot_guilds (bot_user_id, guild_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+        )
+        .bind(bot_user_id)
+        .bind(guild_id)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO guild_members (id, guild_id, user_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
+        )
+        .bind(Uuid::new_v4())
+        .bind(guild_id)
+        .bind(bot_user_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn create_bot_user(&self, username: String, display_name: String) -> anyhow::Result<User> {
+        let row = sqlx::query(
+            "INSERT INTO users (id, username, display_name, password_hash, is_bot)
+             VALUES ($1,$2,$3,'',true)
+             RETURNING id, username, display_name, created_at, is_bot",
+        )
+        .bind(Uuid::new_v4())
+        .bind(&username)
+        .bind(&display_name)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|err| {
+            if is_sqlstate(&err, "23505") {
+                anyhow::Error::new(RepoError::UsernameTaken)
+            } else {
+                anyhow::Error::from(err)
+            }
+        })?;
+        Ok(map_user(&row))
+    }
+
     fn backend_name(&self) -> &'static str {
         "postgres"
     }
@@ -1383,5 +1684,31 @@ impl PgRepo {
         let row: (i64,) = sqlx::query_as("SELECT COUNT(*)::bigint FROM messages WHERE thread_id=$1")
             .bind(thread_id).fetch_one(&self.pool).await?;
         Ok(row.0)
+    }
+}
+
+fn map_application(row: &PgRow) -> Application {
+    Application {
+        id: row.get("id"),
+        owner_id: row.get("owner_id"),
+        name: row.get("name"),
+        description: row.get("description"),
+        icon_url: row.get("icon_url"),
+        client_id: row.get("client_id"),
+        bot_user_id: row.get("bot_user_id"),
+        redirect_uris: row.get("redirect_uris"),
+        created_at: row.get("created_at"),
+    }
+}
+
+fn map_webhook(row: &PgRow) -> Webhook {
+    Webhook {
+        id: row.get("id"),
+        application_id: row.get("application_id"),
+        channel_id: row.get("channel_id"),
+        name: row.get("name"),
+        token: row.get("token"),
+        avatar_url: row.get("avatar_url"),
+        created_at: row.get("created_at"),
     }
 }

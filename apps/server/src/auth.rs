@@ -104,3 +104,51 @@ where
         Ok(Self(user.id))
     }
 }
+
+/// Extractor for bot-authenticated requests (`Authorization: Bot <token>`).
+#[derive(Debug, Clone)]
+pub struct BotAuth {
+    /// The application the token belongs to.
+    pub application: sicard_core::Application,
+    /// The bot user id.
+    pub bot_user_id: Uuid,
+}
+
+impl<S> FromRequestParts<S> for BotAuth
+where
+    AppState: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let header = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or(ApiError::Unauthorized)?;
+        let token = header
+            .strip_prefix("Bot ")
+            .ok_or(ApiError::Unauthorized)?
+            .trim()
+            .to_owned();
+        if token.is_empty() {
+            return Err(ApiError::Unauthorized);
+        }
+        let state = AppState::from_ref(state);
+        let application = state
+            .repo
+            .find_application_by_bot_token(&token)
+            .await
+            .map_err(ApiError::Internal)?
+            .ok_or(ApiError::Unauthorized)?;
+        let bot_user_id = application.bot_user_id.ok_or(ApiError::Unauthorized)?;
+        Ok(Self {
+            application,
+            bot_user_id,
+        })
+    }
+}

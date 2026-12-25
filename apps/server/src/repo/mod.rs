@@ -6,8 +6,8 @@ pub mod pg;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sicard_core::{
-    Attachment, Channel, ChannelKind, ChannelOverwrite, DmChannel, Friend, Guild, Message,
-    Notification, Permissions, ReadState, Role, SearchHit, Thread, User, VoiceState,
+    Application, Attachment, Channel, ChannelKind, ChannelOverwrite, DmChannel, Friend, Guild,
+    Message, Notification, Permissions, ReadState, Role, SearchHit, Thread, User, VoiceState, Webhook,
 };
 use std::collections::HashMap;
 use thiserror::Error;
@@ -46,6 +46,12 @@ pub enum RepoError {
     /// The user is not a member of the guild.
     #[error("not a guild member")]
     NotAMember,
+    /// The referenced application does not exist.
+    #[error("application not found")]
+    ApplicationNotFound,
+    /// The referenced webhook does not exist.
+    #[error("webhook not found")]
+    WebhookNotFound,
     /// The member/role association already exists.
     #[error("role already assigned")]
     RoleAlreadyAssigned,
@@ -370,6 +376,95 @@ pub trait Repo: Send + Sync {
 
     /// Deletes a role with hierarchy enforcement relative to `actor_id`.
     async fn delete_role(&self, guild_id: Uuid, actor_id: Uuid, role_id: Uuid) -> anyhow::Result<()>;
+
+    // --- Developer platform -------------------------------------------------
+
+    /// Creates an application plus its bot token (when a bot was requested).
+    async fn create_application(
+        &self,
+        application: Application,
+        client_secret_hash: String,
+        bot_token: Option<String>,
+    ) -> anyhow::Result<Application>;
+
+    /// Lists the applications owned by a user.
+    async fn list_applications(&self, owner_id: Uuid) -> anyhow::Result<Vec<Application>>;
+
+    /// Fetches an application by id.
+    async fn get_application(&self, id: Uuid) -> anyhow::Result<Option<Application>>;
+
+    /// Fetches an application by its public client id.
+    async fn get_application_by_client_id(&self, client_id: &str) -> anyhow::Result<Option<Application>>;
+
+    /// Updates mutable application fields.
+    async fn update_application(
+        &self,
+        id: Uuid,
+        name: Option<String>,
+        description: Option<String>,
+        icon_url: Option<String>,
+        redirect_uris: Option<Vec<String>>,
+    ) -> anyhow::Result<Application>;
+
+    /// Deletes an application and its webhooks/tokens.
+    async fn delete_application(&self, id: Uuid) -> anyhow::Result<()>;
+
+    /// Returns the stored OAuth2 client secret hash.
+    async fn application_secret_hash(&self, id: Uuid) -> anyhow::Result<Option<String>>;
+
+    /// Rotates the bot token for an application.
+    async fn set_bot_token(&self, application_id: Uuid, token: String) -> anyhow::Result<()>;
+
+    /// Resolves an application from a bot token.
+    async fn find_application_by_bot_token(&self, token: &str) -> anyhow::Result<Option<Application>>;
+
+    /// Creates a webhook.
+    async fn create_webhook(&self, webhook: Webhook) -> anyhow::Result<Webhook>;
+
+    /// Lists an application's webhooks.
+    async fn list_webhooks(&self, application_id: Uuid) -> anyhow::Result<Vec<Webhook>>;
+
+    /// Deletes a webhook owned by an application.
+    async fn delete_webhook(&self, id: Uuid, application_id: Uuid) -> anyhow::Result<()>;
+
+    /// Resolves a webhook from its path token.
+    async fn find_webhook_by_token(&self, token: &str) -> anyhow::Result<Option<Webhook>>;
+
+    /// Stores a short-lived OAuth2 authorization code.
+    async fn create_oauth_code(
+        &self,
+        code: String,
+        application_id: Uuid,
+        user_id: Uuid,
+        scopes: Vec<String>,
+        redirect_uri: String,
+        expires_at: DateTime<Utc>,
+    ) -> anyhow::Result<()>;
+
+    /// Consumes an authorization code, returning its grant.
+    async fn consume_oauth_code(&self, code: &str) -> anyhow::Result<Option<(Uuid, Uuid, Vec<String>, String)>>;
+
+    /// Stores an issued OAuth2 access token.
+    async fn create_oauth_token(
+        &self,
+        token: String,
+        application_id: Uuid,
+        user_id: Uuid,
+        scopes: Vec<String>,
+        expires_at: DateTime<Utc>,
+    ) -> anyhow::Result<()>;
+
+    /// Resolves an OAuth2 access token to its grant.
+    async fn find_oauth_token(&self, token: &str) -> anyhow::Result<Option<(Uuid, Uuid, Vec<String>)>>;
+
+    /// Lists guild ids a bot user is a member of.
+    async fn list_bot_guilds(&self, bot_user_id: Uuid) -> anyhow::Result<Vec<Uuid>>;
+
+    /// Adds a bot user to a guild.
+    async fn add_bot_to_guild(&self, guild_id: Uuid, bot_user_id: Uuid) -> anyhow::Result<()>;
+
+    /// Creates a bot user row (no password login).
+    async fn create_bot_user(&self, username: String, display_name: String) -> anyhow::Result<User>;
 
     /// Human-readable name of this backend, reported by `/health`.
     fn backend_name(&self) -> &'static str;

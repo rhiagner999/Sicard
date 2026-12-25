@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sicard_core::{
-    Attachment, Channel, ChannelKind, ChannelOverwrite, DmChannel, Friend, FriendStatus, Guild,
-    Message, Notification, Permissions, Reaction, ReadState, Role, SearchHit, Thread, User,
-    VoiceState,
+    Application, Attachment, Channel, ChannelKind, ChannelOverwrite, DmChannel, Friend, FriendStatus,
+    Guild, Message, Notification, Permissions, Reaction, ReadState, Role, SearchHit, Thread, User,
+    VoiceState, Webhook,
 };
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -41,6 +41,30 @@ struct Store {
     notifications: HashMap<Uuid, StoredNotification>,
     channel_overwrites: HashMap<Uuid, sicard_core::ChannelOverwrite>, // overwrite_id -> overwrite
     voice_states: HashMap<Uuid, sicard_core::VoiceState>,             // user_id -> voice state
+    applications: HashMap<Uuid, Application>,                         // app_id -> application
+    application_secrets: HashMap<Uuid, String>,                       // app_id -> client secret hash
+    bot_tokens: HashMap<String, Uuid>,                                // bot token -> app_id
+    webhooks: HashMap<Uuid, Webhook>,                                 // webhook_id -> webhook
+    oauth_codes: HashMap<String, StoredOAuthCode>,                    // code -> grant
+    oauth_tokens: HashMap<String, StoredOAuthToken>,                  // token -> grant
+    bot_guilds: HashMap<Uuid, Vec<Uuid>>,                             // bot_user_id -> guild ids
+}
+
+#[derive(Debug, Clone)]
+struct StoredOAuthCode {
+    application_id: Uuid,
+    user_id: Uuid,
+    scopes: Vec<String>,
+    redirect_uri: String,
+    expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+struct StoredOAuthToken {
+    application_id: Uuid,
+    user_id: Uuid,
+    scopes: Vec<String>,
+    expires_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone)]
@@ -152,6 +176,7 @@ impl Repo for MemoryRepo {
         }
         let user = User {
             id: Uuid::new_v4(),
+            is_bot: false,
             username: username.clone(),
             display_name,
             created_at: now(),
@@ -1326,6 +1351,230 @@ impl Repo for MemoryRepo {
         // Remove role overwrites.
         store.channel_overwrites.retain(|_, o| o.role_id != Some(role_id));
         Ok(())
+    }
+
+    async fn create_application(
+        &self,
+        application: Application,
+        client_secret_hash: String,
+        bot_token: Option<String>,
+    ) -> anyhow::Result<Application> {
+        let mut store = self.store.write().await;
+        store.application_secrets.insert(application.id, client_secret_hash);
+        if let Some(token) = bot_token {
+            store.bot_tokens.insert(token, application.id);
+        }
+        store.applications.insert(application.id, application.clone());
+        Ok(application)
+    }
+
+    async fn list_applications(&self, owner_id: Uuid) -> anyhow::Result<Vec<Application>> {
+        let store = self.store.read().await;
+        let mut apps: Vec<Application> = store
+            .applications
+            .values()
+            .filter(|app| app.owner_id == owner_id)
+            .cloned()
+            .collect();
+        apps.sort_by_key(|app| app.created_at);
+        Ok(apps)
+    }
+
+    async fn get_application(&self, id: Uuid) -> anyhow::Result<Option<Application>> {
+        let store = self.store.read().await;
+        Ok(store.applications.get(&id).cloned())
+    }
+
+    async fn get_application_by_client_id(&self, client_id: &str) -> anyhow::Result<Option<Application>> {
+        let store = self.store.read().await;
+        Ok(store
+            .applications
+            .values()
+            .find(|app| app.client_id == client_id)
+            .cloned())
+    }
+
+    async fn update_application(
+        &self,
+        id: Uuid,
+        name: Option<String>,
+        description: Option<String>,
+        icon_url: Option<String>,
+        redirect_uris: Option<Vec<String>>,
+    ) -> anyhow::Result<Application> {
+        let mut store = self.store.write().await;
+        let app = store
+            .applications
+            .get_mut(&id)
+            .ok_or(RepoError::ApplicationNotFound)?;
+        if let Some(value) = name {
+            app.name = value;
+        }
+        if let Some(value) = description {
+            app.description = value;
+        }
+        if let Some(value) = icon_url {
+            app.icon_url = Some(value);
+        }
+        if let Some(value) = redirect_uris {
+            app.redirect_uris = value;
+        }
+        Ok(app.clone())
+    }
+
+    async fn delete_application(&self, id: Uuid) -> anyhow::Result<()> {
+        let mut store = self.store.write().await;
+        store.applications.remove(&id);
+        store.application_secrets.remove(&id);
+        store.bot_tokens.retain(|_, app| *app != id);
+        store.webhooks.retain(|_, hook| hook.application_id != id);
+        Ok(())
+    }
+
+    async fn application_secret_hash(&self, id: Uuid) -> anyhow::Result<Option<String>> {
+        let store = self.store.read().await;
+        Ok(store.application_secrets.get(&id).cloned())
+    }
+
+    async fn set_bot_token(&self, application_id: Uuid, token: String) -> anyhow::Result<()> {
+        let mut store = self.store.write().await;
+        store.bot_tokens.retain(|_, app| *app != application_id);
+        store.bot_tokens.insert(token, application_id);
+        Ok(())
+    }
+
+    async fn find_application_by_bot_token(&self, token: &str) -> anyhow::Result<Option<Application>> {
+        let store = self.store.read().await;
+        Ok(store
+            .bot_tokens
+            .get(token)
+            .and_then(|app_id| store.applications.get(app_id))
+            .cloned())
+    }
+
+    async fn create_webhook(&self, webhook: Webhook) -> anyhow::Result<Webhook> {
+        let mut store = self.store.write().await;
+        store.webhooks.insert(webhook.id, webhook.clone());
+        Ok(webhook)
+    }
+
+    async fn list_webhooks(&self, application_id: Uuid) -> anyhow::Result<Vec<Webhook>> {
+        let store = self.store.read().await;
+        Ok(store
+            .webhooks
+            .values()
+            .filter(|hook| hook.application_id == application_id)
+            .cloned()
+            .collect())
+    }
+
+    async fn delete_webhook(&self, id: Uuid, application_id: Uuid) -> anyhow::Result<()> {
+        let mut store = self.store.write().await;
+        match store.webhooks.get(&id) {
+            Some(hook) if hook.application_id == application_id => {
+                store.webhooks.remove(&id);
+                Ok(())
+            }
+            _ => Err(RepoError::WebhookNotFound.into()),
+        }
+    }
+
+    async fn find_webhook_by_token(&self, token: &str) -> anyhow::Result<Option<Webhook>> {
+        let store = self.store.read().await;
+        Ok(store.webhooks.values().find(|hook| hook.token == token).cloned())
+    }
+
+    async fn create_oauth_code(
+        &self,
+        code: String,
+        application_id: Uuid,
+        user_id: Uuid,
+        scopes: Vec<String>,
+        redirect_uri: String,
+        expires_at: DateTime<Utc>,
+    ) -> anyhow::Result<()> {
+        let mut store = self.store.write().await;
+        store.oauth_codes.insert(
+            code,
+            StoredOAuthCode { application_id, user_id, scopes, redirect_uri, expires_at },
+        );
+        Ok(())
+    }
+
+    async fn consume_oauth_code(&self, code: &str) -> anyhow::Result<Option<(Uuid, Uuid, Vec<String>, String)>> {
+        let mut store = self.store.write().await;
+        let Some(grant) = store.oauth_codes.remove(code) else {
+            return Ok(None);
+        };
+        if grant.expires_at < now() {
+            return Ok(None);
+        }
+        Ok(Some((grant.application_id, grant.user_id, grant.scopes, grant.redirect_uri)))
+    }
+
+    async fn create_oauth_token(
+        &self,
+        token: String,
+        application_id: Uuid,
+        user_id: Uuid,
+        scopes: Vec<String>,
+        expires_at: DateTime<Utc>,
+    ) -> anyhow::Result<()> {
+        let mut store = self.store.write().await;
+        store.oauth_tokens.insert(
+            token,
+            StoredOAuthToken { application_id, user_id, scopes, expires_at },
+        );
+        Ok(())
+    }
+
+    async fn find_oauth_token(&self, token: &str) -> anyhow::Result<Option<(Uuid, Uuid, Vec<String>)>> {
+        let store = self.store.read().await;
+        Ok(store.oauth_tokens.get(token).and_then(|grant| {
+            if grant.expires_at < now() {
+                None
+            } else {
+                Some((grant.application_id, grant.user_id, grant.scopes.clone()))
+            }
+        }))
+    }
+
+    async fn list_bot_guilds(&self, bot_user_id: Uuid) -> anyhow::Result<Vec<Uuid>> {
+        let store = self.store.read().await;
+        Ok(store.bot_guilds.get(&bot_user_id).cloned().unwrap_or_default())
+    }
+
+    async fn add_bot_to_guild(&self, guild_id: Uuid, bot_user_id: Uuid) -> anyhow::Result<()> {
+        let mut store = self.store.write().await;
+        if !store.guilds.contains_key(&guild_id) {
+            return Err(RepoError::GuildNotFound.into());
+        }
+        let entry = store.bot_guilds.entry(bot_user_id).or_default();
+        if !entry.contains(&guild_id) {
+            entry.push(guild_id);
+        }
+        store.members.insert((guild_id, bot_user_id), now());
+        Ok(())
+    }
+
+    async fn create_bot_user(&self, username: String, display_name: String) -> anyhow::Result<User> {
+        let mut store = self.store.write().await;
+        if store.usernames.contains_key(&username) {
+            return Err(RepoError::UsernameTaken.into());
+        }
+        let user = User {
+            id: Uuid::new_v4(),
+            username: username.clone(),
+            display_name,
+            created_at: now(),
+            is_bot: true,
+        };
+        store.usernames.insert(username, user.id);
+        store.users.insert(
+            user.id,
+            StoredUser { user: user.clone(), password_hash: String::new() },
+        );
+        Ok(user)
     }
 
     fn backend_name(&self) -> &'static str {

@@ -35,6 +35,9 @@ pub struct User {
     pub display_name: String,
     /// Creation timestamp.
     pub created_at: DateTime<Utc>,
+    /// Whether this account is a bot user owned by an application.
+    #[serde(default)]
+    pub is_bot: bool,
 }
 
 /// A guild (server) owning channels.
@@ -490,6 +493,15 @@ pub enum ValidationError {
     /// Channel name length outside 1..=64 characters.
     #[error("channel name must be between 1 and 64 characters")]
     ChannelNameLength,
+    /// Application name length outside 2..=64 characters.
+    #[error("application name must be between 2 and 64 characters")]
+    ApplicationNameInvalid,
+    /// Webhook name length outside 1..=80 characters.
+    #[error("webhook name must be between 1 and 80 characters")]
+    WebhookNameInvalid,
+    /// Requested OAuth2 scopes are unknown or duplicated.
+    #[error("unknown or duplicated OAuth2 scope")]
+    ScopesInvalid,
     /// Message content is blank.
     #[error("message content must not be empty")]
     EmptyMessage,
@@ -505,6 +517,18 @@ pub enum ValidationError {
     /// Search query is empty or too long.
     #[error("search query must be between 1 and 100 characters")]
     SearchQueryInvalid,
+    /// Application name length outside 2..=64 characters.
+    #[error("application name must be between 2 and 64 characters")]
+    ApplicationNameLength,
+    /// Webhook name length outside 1..=80 characters.
+    #[error("webhook name must be between 1 and 80 characters")]
+    WebhookNameLength,
+    /// OAuth2 scope list is invalid (empty, too many, duplicate, or unknown).
+    #[error("invalid OAuth2 scopes")]
+    InvalidScopes,
+    /// Redirect URI is invalid.
+    #[error("redirect URI must be an https URL (or http://localhost for development)")]
+    RedirectUriInvalid,
 }
 
 /// Validates and trims a username: 3..=32 chars of ASCII alphanumerics, `_`, `-`, `.`.
@@ -603,6 +627,83 @@ pub fn validate_search_query(input: &str) -> Result<String, ValidationError> {
     }
     Ok(trimmed.to_owned())
 }
+
+/// Validates and trims an application name: 2..=64 characters.
+pub fn validate_application_name(input: &str) -> Result<String, ValidationError> {
+    let trimmed = input.trim();
+    let len = trimmed.chars().count();
+    if !(2..=64).contains(&len) {
+        return Err(ValidationError::ApplicationNameLength);
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Validates and trims a webhook name: 1..=80 characters.
+pub fn validate_webhook_name(input: &str) -> Result<String, ValidationError> {
+    let trimmed = input.trim();
+    let len = trimmed.chars().count();
+    if !(1..=80).contains(&len) {
+        return Err(ValidationError::WebhookNameLength);
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// OAuth2 scopes supported by the first developer-platform slice.
+pub const OAUTH2_SCOPES: &[&str] = &[
+    "identity.read",
+    "guilds.read",
+    "messages.read",
+    "messages.write",
+    "bot",
+];
+
+/// Validates and normalizes an OAuth2 scope list.
+///
+/// Scopes are space- or comma-delimited in requests but stored as a normalized
+/// unique list. Unknown scopes are rejected.
+pub fn normalize_scopes(input: &[String]) -> Result<Vec<String>, ValidationError> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in input {
+        for part in raw.split(|c: char| c == ' ' || c == ',' || c.is_whitespace()) {
+            let s = part.trim();
+            if s.is_empty() {
+                continue;
+            }
+            if !OAUTH2_SCOPES.iter().any(|allowed| *allowed == s) {
+                return Err(ValidationError::InvalidScopes);
+            }
+            if !out.iter().any(|x| x == s) {
+                out.push(s.to_owned());
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(ValidationError::InvalidScopes);
+    }
+    Ok(out)
+}
+
+/// Parses a scope string (space-delimited) into a normalized scope list.
+pub fn parse_scope_string(input: &str) -> Result<Vec<String>, ValidationError> {
+    let parts: Vec<String> = input
+        .split_whitespace()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_owned())
+        .collect();
+    normalize_scopes(&parts)
+}
+
+/// Validates a redirect URI. Only https:// URIs are accepted, except http://localhost for local dev.
+pub fn validate_redirect_uri(input: &str) -> Result<String, ValidationError> {
+    let trimmed = input.trim();
+    let is_https = trimmed.starts_with("https://");
+    let is_local_http = trimmed.starts_with("http://localhost") || trimmed.starts_with("http://localhost:") || trimmed.starts_with("http://127.0.0.1") || trimmed.starts_with("http://[::1]");
+    if !(is_https || is_local_http) || trimmed.chars().any(|c| c.is_control() || c == ' ') {
+        return Err(ValidationError::RedirectUriInvalid);
+    }
+    Ok(trimmed.to_owned())
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -733,5 +834,196 @@ mod tests {
             validate_search_query(&"q".repeat(101)),
             Err(ValidationError::SearchQueryInvalid)
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Developer platform
+// ---------------------------------------------------------------------------
+
+/// A registered application owned by a user. Applications own bots, OAuth2
+/// clients and webhooks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Application {
+    /// Stable application identifier.
+    pub id: Uuid,
+    /// Owning user.
+    pub owner_id: Uuid,
+    /// Display name.
+    pub name: String,
+    /// Short description.
+    pub description: String,
+    /// Optional icon URL.
+    pub icon_url: Option<String>,
+    /// Public OAuth2 client id.
+    pub client_id: String,
+    /// Bot user backing this application, when one was created.
+    pub bot_user_id: Option<Uuid>,
+    /// Allowed OAuth2 redirect URIs.
+    pub redirect_uris: Vec<String>,
+    /// Creation time.
+    pub created_at: DateTime<Utc>,
+}
+
+/// An application plus its one-time secrets, returned only on creation or
+/// token rotation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ApplicationWithSecret {
+    /// The application.
+    pub application: Application,
+    /// OAuth2 client secret.
+    pub client_secret: String,
+    /// Bot token, when a bot user was created.
+    pub bot_token: Option<String>,
+}
+
+/// Body for creating an application.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct CreateApplicationRequest {
+    /// Display name.
+    pub name: String,
+    /// Optional description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Allowed redirect URIs.
+    #[serde(default)]
+    pub redirect_uris: Vec<String>,
+}
+
+/// Body for updating an application.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub struct UpdateApplicationRequest {
+    /// New name.
+    pub name: Option<String>,
+    /// New description.
+    pub description: Option<String>,
+    /// New icon URL.
+    pub icon_url: Option<String>,
+    /// New redirect URI list.
+    pub redirect_uris: Option<Vec<String>>,
+}
+
+/// A webhook that posts into one channel without a user token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Webhook {
+    /// Webhook id.
+    pub id: Uuid,
+    /// Owning application.
+    pub application_id: Uuid,
+    /// Target channel.
+    pub channel_id: Uuid,
+    /// Display name used on messages.
+    pub name: String,
+    /// Secret path token.
+    pub token: String,
+    /// Optional avatar URL.
+    pub avatar_url: Option<String>,
+    /// Creation time.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Body for creating a webhook.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct CreateWebhookRequest {
+    /// Target channel.
+    pub channel_id: Uuid,
+    /// Display name.
+    pub name: String,
+}
+
+/// Body posted to a webhook endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct WebhookExecuteRequest {
+    /// Message content.
+    pub content: String,
+    /// Override the webhook name for this message.
+    #[serde(default)]
+    pub username: Option<String>,
+    /// Override the avatar for this message.
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+}
+
+/// Body for the OAuth2 consent step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct OAuth2AuthorizeRequest {
+    /// Client id of the application.
+    pub client_id: String,
+    /// Redirect URI the code is bound to.
+    pub redirect_uri: String,
+    /// Requested scopes.
+    pub scopes: Vec<String>,
+    /// Opaque value echoed back to the client.
+    #[serde(default)]
+    pub state: Option<String>,
+}
+
+/// Body for exchanging an authorization code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct OAuth2TokenRequest {
+    /// Client id.
+    pub client_id: String,
+    /// Client secret.
+    pub client_secret: String,
+    /// Authorization code.
+    pub code: String,
+    /// Redirect URI used in the authorize step.
+    pub redirect_uri: String,
+}
+
+/// Token response for the OAuth2 code exchange.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct OAuth2TokenResponse {
+    /// Access token.
+    pub access_token: String,
+    /// Always "Bearer".
+    pub token_type: String,
+    /// Lifetime in seconds.
+    pub expires_in: i64,
+    /// Refresh token, when issued.
+    pub refresh_token: Option<String>,
+    /// Space separated scopes.
+    pub scope: String,
+}
+
+/// What a bot sees about itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct BotInfo {
+    /// The application the bot belongs to.
+    pub application: Application,
+    /// The bot user.
+    pub user: User,
+    /// Guilds the bot is a member of.
+    pub guilds: Vec<Uuid>,
+}
+
+#[cfg(test)]
+mod dev_platform_tests {
+    use super::*;
+
+    #[test]
+    fn application_and_webhook_names_are_validated() {
+        assert!(validate_application_name("Sicard Bot").is_ok());
+        assert!(validate_application_name("x").is_err());
+        assert!(validate_webhook_name("  builds  ").is_ok());
+        assert!(validate_webhook_name("   ").is_err());
+    }
+
+    #[test]
+    fn scopes_are_normalized_and_unknown_ones_rejected() {
+        let scopes = normalize_scopes(&["bot messages.read".to_owned()]).unwrap();
+        assert_eq!(scopes, vec!["bot".to_owned(), "messages.read".to_owned()]);
+        assert!(normalize_scopes(&["unknown.scope".to_owned()]).is_err());
     }
 }

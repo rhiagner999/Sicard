@@ -17,6 +17,7 @@ pub mod roles;
 pub mod search;
 pub mod threads;
 pub mod voice;
+pub mod dev;
 pub mod voice_states;
 
 use axum::{
@@ -138,6 +139,34 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/read-states", get(read_states::list_read_states))
         .route("/api/v1/search", get(search::search))
         .route("/api/v1/gateway", get(gateway::gateway))
+        .route(
+            "/api/v1/applications",
+            get(dev::applications::list_applications).post(dev::applications::create_application),
+        )
+        .route(
+            "/api/v1/applications/{id}",
+            get(dev::applications::get_application)
+                .patch(dev::applications::update_application)
+                .delete(dev::applications::delete_application),
+        )
+        .route(
+            "/api/v1/applications/{id}/bot-token",
+            post(dev::applications::rotate_bot_token),
+        )
+        .route("/api/v1/applications/{id}/webhooks", get(dev::webhooks::list_webhooks))
+        .route("/api/v1/webhooks", post(dev::webhooks::create_webhook))
+        .route("/api/v1/webhooks/{id}", axum::routing::delete(dev::webhooks::delete_webhook))
+        .route("/api/v1/webhooks/{id}/{token}", post(dev::webhooks::execute_webhook))
+        .route("/api/v1/oauth2/authorize", get(dev::oauth2::authorize_info).post(dev::oauth2::authorize))
+        .route("/api/v1/oauth2/token", post(dev::oauth2::token))
+        .route("/api/v1/oauth2/@me", get(dev::oauth2::me))
+        .route("/api/v1/bot/@me", get(dev::bot::me))
+        .route("/api/v1/bot/guilds", get(dev::bot::guilds))
+        .route("/api/v1/bot/guilds/{guild_id}/join", post(dev::bot::join_guild))
+        .route(
+            "/api/v1/bot/channels/{channel_id}/messages",
+            get(dev::bot::list_messages).post(dev::bot::post_message),
+        )
         .layer(TraceLayer::new_for_http())
         .layer(cors)
         .with_state(state)
