@@ -4,6 +4,7 @@ import { ChatPane } from "./components/ChatPane";
 import { DmSidebar } from "./components/DmSidebar";
 import { MemberList } from "./components/MemberList";
 import { ServerRail } from "./components/ServerRail";
+import { ThreadPanel } from "./components/ThreadPanel";
 import { VoiceStage } from "./components/VoiceStage";
 import { channels, members, messages as seedMessages, servers, voiceChannels } from "./data/mock";
 import { api } from "./lib/api";
@@ -43,6 +44,29 @@ export default function App() {
   const [activeChannel, setActiveChannel] = useState("general");
   const [activeDm, setActiveDm] = useState<string | null>(members[0]?.id ?? null);
   const [messages, setMessages] = useState<Message[]>(seedMessages);
+  const [openThread, setOpenThread] = useState<Message | null>(() => {
+    if (typeof window === "undefined") return null;
+    const id = new URLSearchParams(window.location.search).get("thread");
+    return id ? seedMessages.find((message) => message.id === id) ?? null : null;
+  });
+  const [threadReplies, setThreadReplies] = useState<Record<string, Message[]>>({
+    m1: [
+      {
+        id: "t1",
+        author: "Elena Rostova",
+        color: "#E4568B",
+        time: "10:52",
+        content: "Love the token hierarchy here. Can we double-check the focus ring contrast for violet-600?",
+      },
+      {
+        id: "t2",
+        author: "Marcus Vance",
+        color: "#4C9FFF",
+        time: "10:55",
+        content: "Agreed, the focus ring might need violet-700 to meet AA guidelines.",
+      },
+    ],
+  });
 
   const [voiceChannel, setVoiceChannel] = useState<string | null>(initialVoiceChannel);
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>("idle");
@@ -146,7 +170,7 @@ export default function App() {
   }
 
   return (
-    <div className="app">
+    <div className={`app${openThread ? " app--thread" : ""}`}>
       <ServerRail
         servers={servers}
         onSelect={() => {
@@ -203,8 +227,31 @@ export default function App() {
           topic={TOPICS[activeChannel] ?? "Channel"}
           messages={messages}
           onSend={send}
+          onOpenThread={setOpenThread}
         />
       )}
+      {openThread ? (
+        <ThreadPanel
+          parent={openThread}
+          replies={threadReplies[openThread.id] ?? []}
+          onClose={() => setOpenThread(null)}
+          onReply={(content) =>
+            setThreadReplies((current) => ({
+              ...current,
+              [openThread.id]: [
+                ...(current[openThread.id] ?? []),
+                {
+                  id: `r-${Date.now()}`,
+                  author: "alex_dev",
+                  color: "#2FA8C9",
+                  time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                  content,
+                },
+              ],
+            }))
+          }
+        />
+      ) : null}
       <MemberList members={members} />
     </div>
   );

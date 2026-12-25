@@ -7,11 +7,13 @@ interface Props {
   topic: string;
   messages: Message[];
   onSend: (content: string) => void;
+  /** Opens the thread panel for a message. */
+  onOpenThread?: (message: Message) => void;
   /** Direct messages address a person instead of a channel. */
   direct?: boolean;
 }
 
-export function ChatPane({ channelName, topic, messages, onSend, direct = false }: Props) {
+export function ChatPane({ channelName, topic, messages, onSend, direct = false, onOpenThread }: Props) {
   const [draft, setDraft] = useState("");
 
   function submit() {
@@ -74,6 +76,11 @@ export function ChatPane({ channelName, topic, messages, onSend, direct = false 
                 </div>
               ) : null}
               {message.code ? <pre className="code">{message.code}</pre> : null}
+              {onOpenThread ? (
+                <button type="button" className="message__thread" onClick={() => onOpenThread(message)}>
+                  <Icon name="hash" size={12} /> Thread
+                </button>
+              ) : null}
               {message.reactions?.length ? (
                 <div className="reactions">
                   {message.reactions.map((reaction) => (
