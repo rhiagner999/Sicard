@@ -26,6 +26,7 @@ impl PgRepo {
             include_str!("../../migrations/0001_init.sql"),
             include_str!("../../migrations/0002_permissions.sql"),
             include_str!("../../migrations/0003_developer_platform.sql"),
+            include_str!("../../migrations/0004_social.sql"),
         ] {
             sqlx::raw_sql(sql)
                 .execute(&pool)
@@ -115,12 +116,15 @@ fn map_attachment(row: &PgRow) -> Attachment {
 fn map_message(row: &PgRow) -> Message {
     Message {
         id: row.get::<Uuid, _>("id"),
-        channel_id: row.get::<Uuid, _>("channel_id"),
+        channel_id: row.try_get::<Uuid, _>("channel_id").ok(),
+        dm_channel_id: row.try_get::<Uuid, _>("dm_channel_id").ok(),
+        thread_id: row.try_get::<Uuid, _>("thread_id").ok(),
         author_id: row.get::<Uuid, _>("author_id"),
         author_name: row.get::<String, _>("author_name"),
         content: row.get::<String, _>("content"),
         created_at: row.get::<DateTime<Utc>, _>("created_at"),
         attachments: Vec::new(),
+        reactions: Vec::new(),
     }
 }
 
@@ -388,11 +392,11 @@ impl Repo for PgRepo {
 
         let row = sqlx::query(
             "WITH inserted AS (
-                 INSERT INTO messages (id, channel_id, author_id, content)
-                 VALUES ($1, $2, $3, $4)
-                 RETURNING id, channel_id, author_id, content, created_at
+                 INSERT INTO messages (id, channel_id, dm_channel_id, thread_id, author_id, content)
+                 VALUES ($1, $2, NULL, NULL, $3, $4)
+                 RETURNING id, channel_id, dm_channel_id, thread_id, author_id, content, created_at
              )
-             SELECT inserted.id, inserted.channel_id, inserted.author_id,
+             SELECT inserted.id, inserted.channel_id, inserted.dm_channel_id, inserted.thread_id, inserted.author_id,
                     users.username AS author_name, inserted.content, inserted.created_at
              FROM inserted
              JOIN users ON users.id = inserted.author_id",
@@ -405,7 +409,6 @@ impl Repo for PgRepo {
         .await
         .map_err(|err| {
             if is_sqlstate(&err, "23503") {
-                // could be channel or author missing; channel is the common case
                 anyhow::Error::new(RepoError::ChannelNotFound)
             } else {
                 anyhow::Error::from(err)
@@ -435,11 +438,12 @@ impl Repo for PgRepo {
         before: Option<DateTime<Utc>>,
     ) -> anyhow::Result<Vec<Message>> {
         let rows = sqlx::query(
-            "SELECT m.id, m.channel_id, m.author_id, u.username AS author_name,
+            "SELECT m.id, m.channel_id, m.dm_channel_id, m.thread_id, m.author_id, u.username AS author_name,
                     m.content, m.created_at
              FROM messages m
              JOIN users u ON u.id = m.author_id
              WHERE m.channel_id = $1
+               AND m.thread_id IS NULL
                AND ($2::timestamptz IS NULL OR m.created_at < $2)
              ORDER BY m.created_at DESC, m.id DESC
              LIMIT $3",

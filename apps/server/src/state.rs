@@ -2,10 +2,33 @@
 
 use std::sync::Arc;
 
-use sicard_core::Message;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::sync::broadcast;
+use uuid::Uuid;
 
 use crate::{config::Config, repo::Repo};
+
+/// Events broadcast to websocket gateway clients.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", content = "data", rename_all = "snake_case")]
+pub enum GatewayEvent {
+    /// A new channel message was posted.
+    Message(sicard_core::Message),
+    /// A reaction count changed on a message.
+    Reaction {
+        /// Message identifier.
+        message_id: Uuid,
+        /// Emoji that changed.
+        emoji: String,
+        /// New count.
+        count: i64,
+    },
+    /// A new DM message was posted.
+    Dm(sicard_core::Message),
+    /// A notification was created for a user.
+    Notification(sicard_core::Notification),
+}
 
 /// State shared across all handlers and extractors.
 #[derive(Clone)]
@@ -14,6 +37,6 @@ pub struct AppState {
     pub repo: Arc<dyn Repo>,
     /// Loaded server configuration.
     pub config: Arc<Config>,
-    /// Broadcast channel used to push new messages to gateway sockets.
-    pub events: broadcast::Sender<Message>,
+    /// Broadcast channel used to push events to gateway sockets.
+    pub events: broadcast::Sender<GatewayEvent>,
 }

@@ -9,14 +9,14 @@ use axum::{
 };
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::state::AppState;
+use crate::state::{AppState, GatewayEvent};
 
 /// Upgrades a GET request to the `/api/v1/gateway` WebSocket.
 pub async fn gateway(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
     ws.on_upgrade(move |socket| handle_socket(socket, state))
 }
 
-/// Sends `hello`, handles `ping` frames, and forwards broadcast messages.
+/// Sends `hello`, handles `ping` frames, and forwards broadcast events.
 async fn handle_socket(mut socket: WebSocket, state: AppState) {
     if socket
         .send(WsMessage::text(r#"{"op":"hello"}"#))
@@ -47,14 +47,8 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
             }
             event = events.recv() => {
                 match event {
-                    Ok(message) => {
-                        let Ok(data) = serde_json::to_value(&message) else {
-                            continue;
-                        };
-                        let frame = serde_json::json!({ "op": "message", "data": data });
-                        let Ok(text) = serde_json::to_string(&frame) else {
-                            continue;
-                        };
+                    Ok(event) => {
+                        let Ok(text) = serde_json::to_string(&event) else { continue; };
                         if socket.send(WsMessage::text(text)).await.is_err() {
                             break;
                         }

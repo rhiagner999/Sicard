@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::{
     auth::CurrentUser,
     error::{api_error_from_repo, ApiError},
-    state::AppState,
+    state::{AppState, GatewayEvent},
 };
 
 /// Query parameters for listing channel messages.

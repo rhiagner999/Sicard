@@ -5,7 +5,11 @@ pub mod pg;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use sicard_core::{Attachment, Channel, ChannelKind, Guild, Message, Permissions, Role, User};
+use sicard_core::{
+    Attachment, Channel, ChannelKind, DmChannel, Friend, Guild, Message, Notification, Permissions,
+    ReadState, Role, SearchHit, Thread, User,
+};
+use std::collections::HashMap;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -30,12 +34,30 @@ pub enum RepoError {
     /// The referenced attachment does not exist.
     #[error("attachment not found")]
     AttachmentNotFound,
+    /// The referenced message does not exist.
+    #[error("message not found")]
+    MessageNotFound,
+    /// The referenced DM channel does not exist.
+    #[error("dm not found")]
+    DmNotFound,
+    /// The referenced thread does not exist.
+    #[error("thread not found")]
+    ThreadNotFound,
     /// The user is not a member of the guild.
     #[error("not a guild member")]
     NotAMember,
     /// The member/role association already exists.
     #[error("role already assigned")]
     RoleAlreadyAssigned,
+    /// A friend request or friendship already exists.
+    #[error("friend request already exists")]
+    FriendRequestExists,
+    /// The requested friendship does not exist.
+    #[error("friend request not found")]
+    FriendRequestNotFound,
+    /// The user is not allowed to perform this DM action.
+    #[error("not a dm member")]
+    NotADmMember,
 }
 
 /// Persistence interface for Sicard entities.
@@ -133,6 +155,149 @@ pub trait Repo: Send + Sync {
 
     /// Lists attachments belonging to a channel.
     async fn list_attachments_for_channel(&self, channel_id: Uuid) -> anyhow::Result<Vec<Attachment>>;
+
+    /// Adds or updates a reaction on a message.
+    async fn add_reaction(&self, message_id: Uuid, user_id: Uuid, emoji: &str) -> anyhow::Result<()>;
+
+    /// Removes a reaction from a message.
+    async fn remove_reaction(
+        &self,
+        message_id: Uuid,
+        user_id: Uuid,
+        emoji: &str,
+    ) -> anyhow::Result<()>;
+
+    /// Lists aggregated reactions for the given message IDs as seen by `viewer_id`.
+    async fn list_reactions(
+        &self,
+        message_ids: &[Uuid],
+        viewer_id: Uuid,
+    ) -> anyhow::Result<HashMap<Uuid, Vec<sicard_core::Reaction>>>;
+
+    /// Sends a friend request from `from` to the user named `to_username`.
+    async fn send_friend_request(&self, from: Uuid, to_username: &str) -> anyhow::Result<Friend>;
+
+    /// Responds to a pending friend request addressed to `to_user` from `from_username`.
+    async fn respond_friend_request(
+        &self,
+        to_user: Uuid,
+        from_username: &str,
+        accept: bool,
+    ) -> anyhow::Result<Option<Friend>>;
+
+    /// Lists friends/requests for a user.
+    async fn list_friends(&self, user_id: Uuid) -> anyhow::Result<Vec<Friend>>;
+
+    /// Removes a friendship or pending request between two users.
+    async fn remove_friend(&self, user_id: Uuid, other_username: &str) -> anyhow::Result<()>;
+
+    /// Opens an existing 2-person DM or creates one.
+    async fn open_dm(&self, user_a: Uuid, other_username: &str) -> anyhow::Result<DmChannel>;
+
+    /// Lists DMs for a user.
+    async fn list_dms(&self, user_id: Uuid) -> anyhow::Result<Vec<DmChannel>>;
+
+    /// Returns member IDs of a DM channel.
+    async fn dm_member_ids(&self, dm_id: Uuid) -> anyhow::Result<Vec<Uuid>>;
+
+    /// Inserts a DM message.
+    async fn insert_dm_message(
+        &self,
+        dm_id: Uuid,
+        author_id: Uuid,
+        content: String,
+    ) -> anyhow::Result<Message>;
+
+    /// Lists DM messages, newest first.
+    async fn list_dm_messages(
+        &self,
+        dm_id: Uuid,
+        limit: i64,
+        before: Option<DateTime<Utc>>,
+        viewer_id: Uuid,
+    ) -> anyhow::Result<Vec<Message>>;
+
+    /// Creates a thread on a parent message.
+    async fn create_thread(
+        &self,
+        parent_message_id: Uuid,
+        channel_id: Uuid,
+        name: String,
+    ) -> anyhow::Result<Thread>;
+
+    /// Lists threads in a channel.
+    async fn list_threads(&self, channel_id: Uuid) -> anyhow::Result<Vec<Thread>>;
+
+    /// Gets a thread by id.
+    async fn get_thread(&self, thread_id: Uuid) -> anyhow::Result<Option<Thread>>;
+
+    /// Inserts a message into a thread.
+    async fn insert_thread_message(
+        &self,
+        thread_id: Uuid,
+        author_id: Uuid,
+        content: String,
+    ) -> anyhow::Result<Message>;
+
+    /// Lists messages in a thread, newest first.
+    async fn list_thread_messages(
+        &self,
+        thread_id: Uuid,
+        limit: i64,
+        before: Option<DateTime<Utc>>,
+        viewer_id: Uuid,
+    ) -> anyhow::Result<Vec<Message>>;
+
+    /// Creates a notification for a user.
+    async fn create_notification(
+        &self,
+        user_id: Uuid,
+        kind: &str,
+        payload: serde_json::Value,
+    ) -> anyhow::Result<Notification>;
+
+    /// Lists notifications for a user, newest first.
+    async fn list_notifications(
+        &self,
+        user_id: Uuid,
+        limit: i64,
+    ) -> anyhow::Result<Vec<Notification>>;
+
+    /// Marks notifications as read. When `ids` is None, marks all.
+    async fn mark_notifications_read(
+        &self,
+        user_id: Uuid,
+        ids: Option<Vec<Uuid>>,
+    ) -> anyhow::Result<()>;
+
+    /// Sets the last read message for a user in a channel.
+    async fn set_last_read(
+        &self,
+        user_id: Uuid,
+        channel_id: Uuid,
+        message_id: Uuid,
+    ) -> anyhow::Result<()>;
+
+    /// Lists read states for a user.
+    async fn list_read_states(&self, user_id: Uuid) -> anyhow::Result<Vec<ReadState>>;
+
+    /// Searches messages visible to the user.
+    async fn search_messages(
+        &self,
+        user_id: Uuid,
+        q: &str,
+        limit: i64,
+        channel_id: Option<Uuid>,
+    ) -> anyhow::Result<Vec<SearchHit>>;
+
+    /// Looks up a user by username.
+    async fn find_user_by_username_public(&self, username: &str) -> anyhow::Result<Option<User>>;
+
+    /// Lists guild member user IDs (for mention notifications).
+    async fn list_guild_member_ids(&self, guild_id: Uuid) -> anyhow::Result<Vec<Uuid>>;
+
+    /// Returns the guild ID for a channel.
+    async fn channel_guild_id(&self, channel_id: Uuid) -> anyhow::Result<Option<Uuid>>;
 
     /// Human-readable name of this backend, reported by `/health`.
     fn backend_name(&self) -> &'static str;

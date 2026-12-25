@@ -4,7 +4,10 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use sicard_core::{Attachment, Channel, ChannelKind, Guild, Message, Permissions, Role, User};
+use sicard_core::{
+    Attachment, Channel, ChannelKind, DmChannel, Friend, FriendStatus, Guild, Message,
+    Notification, Permissions, Reaction, ReadState, Role, SearchHit, Thread, User,
+};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
@@ -28,6 +31,44 @@ struct Store {
     member_roles: HashMap<(Uuid, Uuid), Vec<Uuid>>, // (guild_id, user_id) -> role_ids
     attachments: HashMap<Uuid, StoredAttachment>,
     message_attachments: HashMap<Uuid, Vec<Uuid>>, // message_id -> attachment_ids
+    friendships: HashMap<Uuid, StoredFriendship>,
+    dm_channels: HashMap<Uuid, DmChannelMeta>,
+    dm_members: HashMap<Uuid, Vec<Uuid>>, // dm_id -> user_ids
+    reactions: HashMap<Uuid, StoredReaction>, // reaction_id -> reaction
+    threads: HashMap<Uuid, Thread>,
+    read_states: HashMap<(Uuid, Uuid), Uuid>, // (user_id, channel_id) -> last_read_message_id
+    notifications: HashMap<Uuid, StoredNotification>,
+}
+
+#[derive(Debug, Clone)]
+struct StoredNotification {
+    notification: Notification,
+    user_id: Uuid,
+}
+
+#[derive(Debug, Clone)]
+struct StoredFriendship {
+    id: Uuid,
+    requester_id: Uuid,
+    addressee_id: Uuid,
+    status: FriendStatus,
+    created_at: DateTime<Utc>,
+    responded_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone)]
+struct DmChannelMeta {
+    id: Uuid,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+struct StoredReaction {
+    id: Uuid,
+    message_id: Uuid,
+    user_id: Uuid,
+    emoji: String,
+    created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +92,14 @@ impl MemoryRepo {
 
 fn now() -> DateTime<Utc> {
     Utc::now()
+}
+
+fn normalize_pair(a: Uuid, b: Uuid) -> (Uuid, Uuid) {
+    if a < b { (a, b) } else { (b, a) }
+}
+
+fn user_from_store(store: &Store, id: Uuid) -> Option<User> {
+    store.users.get(&id).map(|s| s.user.clone())
 }
 
 #[async_trait]
@@ -220,7 +269,6 @@ impl Repo for MemoryRepo {
             return Err(RepoError::UserNotFound.into());
         };
 
-        // Validate attachments: must exist, belong to same channel, and not already attached.
         let mut attachments: Vec<Attachment> = Vec::new();
         for att_id in attachment_ids {
             let Some(stored) = store.attachments.get(att_id) else {
@@ -229,7 +277,6 @@ impl Repo for MemoryRepo {
             if stored.attachment.channel_id != channel_id {
                 return Err(RepoError::AttachmentNotFound.into());
             }
-            // ensure not already used by another message
             let already_used = store
                 .message_attachments
                 .values()
@@ -242,12 +289,15 @@ impl Repo for MemoryRepo {
 
         let message = Message {
             id: Uuid::new_v4(),
-            channel_id,
+            channel_id: Some(channel_id),
+            dm_channel_id: None,
+            thread_id: None,
             author_id,
             author_name: author.user.username.clone(),
             content,
             created_at: now(),
             attachments,
+            reactions: Vec::new(),
         };
         store
             .message_attachments
@@ -267,7 +317,8 @@ impl Repo for MemoryRepo {
             .messages
             .values()
             .filter(|message| {
-                message.channel_id == channel_id
+                message.channel_id == Some(channel_id)
+                    && message.thread_id.is_none()
                     && match before {
                         Some(cutoff) => message.created_at < cutoff,
                         None => true,
@@ -275,7 +326,6 @@ impl Repo for MemoryRepo {
             })
             .cloned()
             .collect();
-        // populate attachments (they are stored on message but keep consistent)
         for msg in &mut messages {
             if let Some(ids) = store.message_attachments.get(&msg.id) {
                 let mut atts: Vec<Attachment> = ids
@@ -454,6 +504,479 @@ impl Repo for MemoryRepo {
             .collect();
         atts.sort_by_key(|a| (a.created_at, a.id));
         Ok(atts)
+    }
+
+    async fn add_reaction(&self, message_id: Uuid, user_id: Uuid, emoji: &str) -> anyhow::Result<()> {
+        let mut store = self.store.write().await;
+        if !store.messages.contains_key(&message_id) {
+            return Err(RepoError::MessageNotFound.into());
+        }
+        if !store.users.contains_key(&user_id) {
+            return Err(RepoError::UserNotFound.into());
+        }
+        let exists = store.reactions.values().any(|r| {
+            r.message_id == message_id && r.user_id == user_id && r.emoji == emoji
+        });
+        if !exists {
+            let r = StoredReaction {
+                id: Uuid::new_v4(),
+                message_id,
+                user_id,
+                emoji: emoji.to_owned(),
+                created_at: now(),
+            };
+            store.reactions.insert(r.id, r);
+        }
+        Ok(())
+    }
+
+    async fn remove_reaction(&self, message_id: Uuid, user_id: Uuid, emoji: &str) -> anyhow::Result<()> {
+        let mut store = self.store.write().await;
+        let id = store
+            .reactions
+            .values()
+            .find(|r| r.message_id == message_id && r.user_id == user_id && r.emoji == emoji)
+            .map(|r| r.id);
+        if let Some(id) = id {
+            store.reactions.remove(&id);
+        }
+        Ok(())
+    }
+
+    async fn list_reactions(
+        &self,
+        message_ids: &[Uuid],
+        viewer_id: Uuid,
+    ) -> anyhow::Result<HashMap<Uuid, Vec<Reaction>>> {
+        let store = self.store.read().await;
+        let mut out: HashMap<Uuid, Vec<Reaction>> = HashMap::new();
+        for mid in message_ids {
+            let mut by_emoji: HashMap<String, (i64, bool)> = HashMap::new();
+            for r in store.reactions.values().filter(|r| &r.message_id == mid) {
+                let entry = by_emoji.entry(r.emoji.clone()).or_insert((0, false));
+                entry.0 += 1;
+                if r.user_id == viewer_id {
+                    entry.1 = true;
+                }
+            }
+            let mut list: Vec<Reaction> = by_emoji
+                .into_iter()
+                .map(|(emoji, (count, me))| Reaction { emoji, count, me })
+                .collect();
+            list.sort_by(|a, b| a.emoji.cmp(&b.emoji));
+            out.insert(*mid, list);
+        }
+        Ok(out)
+    }
+
+    async fn send_friend_request(&self, from: Uuid, to_username: &str) -> anyhow::Result<Friend> {
+        let mut store = self.store.write().await;
+        let to_id = store
+            .usernames
+            .get(to_username)
+            .copied()
+            .ok_or(RepoError::UserNotFound)?;
+        if to_id == from {
+            return Err(anyhow::anyhow!("cannot friend yourself"));
+        }
+        // check existing in either direction
+        let existing = store.friendships.values().find(|f| {
+            (f.requester_id == from && f.addressee_id == to_id)
+                || (f.requester_id == to_id && f.addressee_id == from)
+        });
+        if let Some(f) = existing {
+            if f.status == FriendStatus::Blocked {
+                return Err(RepoError::FriendRequestExists.into());
+            }
+            if f.status == FriendStatus::Accepted || f.status == FriendStatus::Pending {
+                return Err(RepoError::FriendRequestExists.into());
+            }
+        }
+        let f = StoredFriendship {
+            id: Uuid::new_v4(),
+            requester_id: from,
+            addressee_id: to_id,
+            status: FriendStatus::Pending,
+            created_at: now(),
+            responded_at: None,
+        };
+        store.friendships.insert(f.id, f.clone());
+        let user = user_from_store(&store, to_id).ok_or(RepoError::UserNotFound)?;
+        Ok(Friend { user, status: FriendStatus::Pending })
+    }
+
+    async fn respond_friend_request(
+        &self,
+        to_user: Uuid,
+        from_username: &str,
+        accept: bool,
+    ) -> anyhow::Result<Option<Friend>> {
+        let mut store = self.store.write().await;
+        let from_id = store
+            .usernames
+            .get(from_username)
+            .copied()
+            .ok_or(RepoError::UserNotFound)?;
+        let id = store
+            .friendships
+            .values()
+            .find(|f| f.requester_id == from_id && f.addressee_id == to_user && f.status == FriendStatus::Pending)
+            .map(|f| f.id)
+            .ok_or(RepoError::FriendRequestNotFound)?;
+        if accept {
+            if let Some(f) = store.friendships.get_mut(&id) {
+                f.status = FriendStatus::Accepted;
+                f.responded_at = Some(now());
+            }
+            let user = user_from_store(&store, from_id).ok_or(RepoError::UserNotFound)?;
+            Ok(Some(Friend { user, status: FriendStatus::Accepted }))
+        } else {
+            store.friendships.remove(&id);
+            Ok(None)
+        }
+    }
+
+    async fn list_friends(&self, user_id: Uuid) -> anyhow::Result<Vec<Friend>> {
+        let store = self.store.read().await;
+        let mut out = Vec::new();
+        for f in store.friendships.values() {
+            if f.requester_id == user_id {
+                if let Some(user) = user_from_store(&store, f.addressee_id) {
+                    out.push(Friend { user, status: f.status });
+                }
+            } else if f.addressee_id == user_id {
+                if let Some(user) = user_from_store(&store, f.requester_id) {
+                    out.push(Friend { user, status: f.status });
+                }
+            }
+        }
+        out.sort_by(|a, b| a.user.username.cmp(&b.user.username));
+        Ok(out)
+    }
+
+    async fn remove_friend(&self, user_id: Uuid, other_username: &str) -> anyhow::Result<()> {
+        let mut store = self.store.write().await;
+        let other_id = store
+            .usernames
+            .get(other_username)
+            .copied()
+            .ok_or(RepoError::UserNotFound)?;
+        let ids: Vec<Uuid> = store
+            .friendships
+            .values()
+            .filter(|f| {
+                (f.requester_id == user_id && f.addressee_id == other_id)
+                    || (f.requester_id == other_id && f.addressee_id == user_id)
+            })
+            .map(|f| f.id)
+            .collect();
+        if ids.is_empty() {
+            return Err(RepoError::FriendRequestNotFound.into());
+        }
+        for id in ids {
+            store.friendships.remove(&id);
+        }
+        Ok(())
+    }
+
+    async fn open_dm(&self, user_a: Uuid, other_username: &str) -> anyhow::Result<DmChannel> {
+        let mut store = self.store.write().await;
+        let user_b = store
+            .usernames
+            .get(other_username)
+            .copied()
+            .ok_or(RepoError::UserNotFound)?;
+        if user_a == user_b {
+            return Err(anyhow::anyhow!("cannot DM yourself"));
+        }
+        // find existing DM with exactly these 2 members
+        let existing = store.dm_channels.keys().copied().find(|dm_id| {
+            let members = store.dm_members.get(dm_id);
+            match members {
+                Some(m) => m.len() == 2 && m.contains(&user_a) && m.contains(&user_b),
+                None => false,
+            }
+        });
+        let dm_id = if let Some(id) = existing {
+            id
+        } else {
+            let id = Uuid::new_v4();
+            store.dm_channels.insert(id, DmChannelMeta { id, created_at: now() });
+            store.dm_members.insert(id, vec![user_a, user_b]);
+            id
+        };
+        let members = store
+            .dm_members
+            .get(&dm_id)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|id| user_from_store(&store, id))
+            .collect();
+        let last_message_at = store
+            .messages
+            .values()
+            .filter(|m| m.dm_channel_id == Some(dm_id))
+            .map(|m| m.created_at)
+            .max();
+        Ok(DmChannel { id: dm_id, members, last_message_at })
+    }
+
+    async fn list_dms(&self, user_id: Uuid) -> anyhow::Result<Vec<DmChannel>> {
+        let store = self.store.read().await;
+        let mut out = Vec::new();
+        for (dm_id, members) in &store.dm_members {
+            if !members.contains(&user_id) {
+                continue;
+            }
+            let member_users = members
+                .iter()
+                .filter_map(|id| user_from_store(&store, *id))
+                .collect();
+            let last_message_at = store
+                .messages
+                .values()
+                .filter(|m| m.dm_channel_id == Some(*dm_id))
+                .map(|m| m.created_at)
+                .max();
+            out.push(DmChannel { id: *dm_id, members: member_users, last_message_at });
+        }
+        out.sort_by(|a, b| b.last_message_at.cmp(&a.last_message_at).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    async fn dm_member_ids(&self, dm_id: Uuid) -> anyhow::Result<Vec<Uuid>> {
+        let store = self.store.read().await;
+        store.dm_members.get(&dm_id).cloned().ok_or_else(|| RepoError::DmNotFound.into())
+    }
+
+    async fn insert_dm_message(&self, dm_id: Uuid, author_id: Uuid, content: String) -> anyhow::Result<Message> {
+        let mut store = self.store.write().await;
+        let members = store.dm_members.get(&dm_id).cloned().ok_or(RepoError::DmNotFound)?;
+        if !members.contains(&author_id) {
+            return Err(RepoError::NotADmMember.into());
+        }
+        let author = store.users.get(&author_id).ok_or(RepoError::UserNotFound)?;
+        let message = Message {
+            id: Uuid::new_v4(),
+            channel_id: None,
+            dm_channel_id: Some(dm_id),
+            thread_id: None,
+            author_id,
+            author_name: author.user.username.clone(),
+            content,
+            created_at: now(),
+            attachments: Vec::new(),
+            reactions: Vec::new(),
+        };
+        store.messages.insert(message.id, message.clone());
+        Ok(message)
+    }
+
+    async fn list_dm_messages(
+        &self,
+        dm_id: Uuid,
+        limit: i64,
+        before: Option<DateTime<Utc>>,
+        viewer_id: Uuid,
+    ) -> anyhow::Result<Vec<Message>> {
+        let store = self.store.read().await;
+        if !store.dm_members.contains_key(&dm_id) {
+            return Err(RepoError::DmNotFound.into());
+        }
+        let mut messages: Vec<Message> = store
+            .messages
+            .values()
+            .filter(|m| {
+                m.dm_channel_id == Some(dm_id)
+                    && match before { Some(c) => m.created_at < c, None => true }
+            })
+            .cloned()
+            .collect();
+        messages.sort_by(|a, b| (b.created_at, b.id).cmp(&(a.created_at, a.id)));
+        messages.truncate(limit.max(0) as usize);
+        let ids: Vec<Uuid> = messages.iter().map(|m| m.id).collect();
+        drop(store);
+        let reactions = self.list_reactions(&ids, viewer_id).await?;
+        for m in &mut messages {
+            if let Some(r) = reactions.get(&m.id) { m.reactions = r.clone(); }
+        }
+        Ok(messages)
+    }
+
+    async fn create_thread(&self, parent_message_id: Uuid, channel_id: Uuid, name: String) -> anyhow::Result<Thread> {
+        let mut store = self.store.write().await;
+        let Some(msg) = store.messages.get(&parent_message_id).cloned() else {
+            return Err(RepoError::MessageNotFound.into());
+        };
+        if msg.channel_id != Some(channel_id) {
+            return Err(RepoError::MessageNotFound.into());
+        }
+        if store.threads.values().any(|t| t.parent_message_id == parent_message_id) {
+            // return existing
+            let t = store.threads.values().find(|t| t.parent_message_id == parent_message_id).cloned().unwrap();
+            return Ok(t);
+        }
+        let thread = Thread {
+            id: Uuid::new_v4(),
+            parent_message_id,
+            channel_id,
+            name,
+            message_count: 0,
+        };
+        store.threads.insert(thread.id, thread.clone());
+        Ok(thread)
+    }
+
+    async fn list_threads(&self, channel_id: Uuid) -> anyhow::Result<Vec<Thread>> {
+        let store = self.store.read().await;
+        let mut threads: Vec<Thread> = store.threads.values().filter(|t| t.channel_id == channel_id).cloned().collect();
+        for t in &mut threads {
+            t.message_count = store.messages.values().filter(|m| m.thread_id == Some(t.id)).count() as i64;
+        }
+        threads.sort_by_key(|t| t.created_at);
+        Ok(threads)
+    }
+
+    async fn get_thread(&self, thread_id: Uuid) -> anyhow::Result<Option<Thread>> {
+        let store = self.store.read().await;
+        let mut t = match store.threads.get(&thread_id).cloned() { Some(t) => t, None => return Ok(None) };
+        t.message_count = store.messages.values().filter(|m| m.thread_id == Some(t.id)).count() as i64;
+        Ok(Some(t))
+    }
+
+    async fn insert_thread_message(&self, thread_id: Uuid, author_id: Uuid, content: String) -> anyhow::Result<Message> {
+        let mut store = self.store.write().await;
+        let thread = store.threads.get(&thread_id).cloned().ok_or(RepoError::ThreadNotFound)?;
+        let author = store.users.get(&author_id).ok_or(RepoError::UserNotFound)?;
+        let message = Message {
+            id: Uuid::new_v4(),
+            channel_id: Some(thread.channel_id),
+            dm_channel_id: None,
+            thread_id: Some(thread_id),
+            author_id,
+            author_name: author.user.username.clone(),
+            content,
+            created_at: now(),
+            attachments: Vec::new(),
+            reactions: Vec::new(),
+        };
+        store.messages.insert(message.id, message.clone());
+        Ok(message)
+    }
+
+    async fn list_thread_messages(
+        &self,
+        thread_id: Uuid,
+        limit: i64,
+        before: Option<DateTime<Utc>>,
+        viewer_id: Uuid,
+    ) -> anyhow::Result<Vec<Message>> {
+        let store = self.store.read().await;
+        if !store.threads.contains_key(&thread_id) {
+            return Err(RepoError::ThreadNotFound.into());
+        }
+        let mut messages: Vec<Message> = store
+            .messages
+            .values()
+            .filter(|m| m.thread_id == Some(thread_id) && match before { Some(c) => m.created_at < c, None => true })
+            .cloned()
+            .collect();
+        messages.sort_by(|a, b| (b.created_at, b.id).cmp(&(a.created_at, a.id)));
+        messages.truncate(limit.max(0) as usize);
+        let ids: Vec<Uuid> = messages.iter().map(|m| m.id).collect();
+        drop(store);
+        let reactions = self.list_reactions(&ids, viewer_id).await?;
+        for m in &mut messages { if let Some(r) = reactions.get(&m.id) { m.reactions = r.clone(); } }
+        Ok(messages)
+    }
+
+    async fn create_notification(&self, user_id: Uuid, kind: &str, payload: serde_json::Value) -> anyhow::Result<Notification> {
+        let mut store = self.store.write().await;
+        if !store.users.contains_key(&user_id) { return Err(RepoError::UserNotFound.into()); }
+        let n = Notification { id: Uuid::new_v4(), kind: kind.to_owned(), payload, created_at: now(), read: false };
+        store.notifications.insert(n.id, StoredNotification { notification: n.clone(), user_id });
+        Ok(n)
+    }
+
+    async fn list_notifications(&self, user_id: Uuid, limit: i64) -> anyhow::Result<Vec<Notification>> {
+        let store = self.store.read().await;
+        let mut items: Vec<Notification> = store
+            .notifications
+            .values()
+            .filter(|n| n.user_id == user_id)
+            .map(|n| n.notification.clone())
+            .collect();
+        items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
+        items.truncate(limit.max(0) as usize);
+        Ok(items)
+    }
+
+    async fn mark_notifications_read(&self, user_id: Uuid, ids: Option<Vec<Uuid>>) -> anyhow::Result<()> {
+        let mut store = self.store.write().await;
+        let ids_set: Option<std::collections::HashSet<Uuid>> = ids.map(|v| v.into_iter().collect());
+        for n in store.notifications.values_mut() {
+            if n.user_id != user_id { continue; }
+            let mark = match &ids_set {
+                Some(set) => set.contains(&n.notification.id),
+                None => true,
+            };
+            if mark { n.notification.read = true; }
+        }
+        Ok(())
+    }
+
+    async fn set_last_read(&self, user_id: Uuid, channel_id: Uuid, message_id: Uuid) -> anyhow::Result<()> {
+        let mut store = self.store.write().await;
+        if !store.channels.contains_key(&channel_id) { return Err(RepoError::ChannelNotFound.into()); }
+        if !store.messages.contains_key(&message_id) { return Err(RepoError::MessageNotFound.into()); }
+        store.read_states.insert((user_id, channel_id), message_id);
+        Ok(())
+    }
+
+    async fn list_read_states(&self, user_id: Uuid) -> anyhow::Result<Vec<ReadState>> {
+        let store = self.store.read().await;
+        let mut out: Vec<ReadState> = store.read_states.iter().filter(|((uid, _), _)| *uid == user_id).map(|((_, cid), mid)| ReadState { channel_id: *cid, last_read_message_id: *mid }).collect();
+        out.sort_by_key(|r| r.channel_id);
+        Ok(out)
+    }
+
+    async fn search_messages(&self, user_id: Uuid, q: &str, limit: i64, channel_id: Option<Uuid>) -> anyhow::Result<Vec<SearchHit>> {
+        let store = self.store.read().await;
+        let ql = q.to_lowercase();
+        let mut hits: Vec<SearchHit> = Vec::new();
+        for m in store.messages.values() {
+            if !m.content.to_lowercase().contains(&ql) { continue; }
+            if let Some(cid) = m.channel_id {
+                if let Some(filter) = channel_id { if cid != filter { continue; } }
+                let Some(ch) = store.channels.get(&cid) else { continue; };
+                if !store.members.contains_key(&(ch.guild_id, user_id)) { continue; }
+                hits.push(SearchHit { message: m.clone(), channel_name: ch.name.clone() });
+            } else if let Some(dm_id) = m.dm_channel_id {
+                if channel_id.is_some() { continue; }
+                let Some(members) = store.dm_members.get(&dm_id) else { continue; };
+                if !members.contains(&user_id) { continue; }
+                hits.push(SearchHit { message: m.clone(), channel_name: "DM".to_owned() });
+            }
+        }
+        hits.sort_by(|a, b| (b.message.created_at, b.message.id).cmp(&(a.message.created_at, a.message.id)));
+        hits.truncate(limit.max(0) as usize);
+        Ok(hits)
+    }
+
+    async fn find_user_by_username_public(&self, username: &str) -> anyhow::Result<Option<User>> {
+        let store = self.store.read().await;
+        Ok(store.usernames.get(username).and_then(|id| store.users.get(id)).map(|s| s.user.clone()))
+    }
+
+    async fn list_guild_member_ids(&self, guild_id: Uuid) -> anyhow::Result<Vec<Uuid>> {
+        let store = self.store.read().await;
+        Ok(store.members.keys().filter(|(g, _)| *g == guild_id).map(|(_, u)| *u).collect())
+    }
+
+    async fn channel_guild_id(&self, channel_id: Uuid) -> anyhow::Result<Option<Uuid>> {
+        let store = self.store.read().await;
+        Ok(store.channels.get(&channel_id).map(|c| c.guild_id))
     }
 
     fn backend_name(&self) -> &'static str {
